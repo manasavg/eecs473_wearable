@@ -281,6 +281,19 @@ export function ExcursionApp() {
               <p className="mt-2 text-4xl">{state.gpsFix === false ? "No fix" : "—"}</p>
             )}
             <p className="mt-2 text-sm text-neutral-600">This board. The phone is connected to it.</p>
+            {state.followers.length === 0 ? (
+              <FollowerFix fix={false} lat={null} lon={null} />
+            ) : (
+              state.followers.map((follower) => (
+                <FollowerFix
+                  key={follower.id}
+                  name={boardLabel(follower.id)}
+                  fix={follower.fix}
+                  lat={follower.lat}
+                  lon={follower.lon}
+                />
+              ))
+            )}
           </section>
 
           <button
@@ -293,6 +306,35 @@ export function ExcursionApp() {
         </div>
       )}
     </main>
+  );
+}
+
+function FollowerFix({
+  name,
+  fix,
+  lat,
+  lon,
+}: {
+  name?: string;
+  fix: boolean | null;
+  lat: number | null;
+  lon: number | null;
+}) {
+  return (
+    <div className="mt-4">
+      <h3 className="text-sm font-medium">{name ? `Follower · ${name}` : "Follower"}</h3>
+      {fix === true ? (
+        <div className="mt-2">
+          <p className="text-sm text-neutral-600">Latitude</p>
+          <p className="text-2xl tabular-nums">{formatGpsDegrees(lat)}</p>
+          <p className="mt-2 text-sm text-neutral-600">Longitude</p>
+          <p className="text-2xl tabular-nums">{formatGpsDegrees(lon)}</p>
+        </div>
+      ) : (
+        <p className="mt-2 text-4xl">No fix</p>
+      )}
+      <p className="mt-2 text-sm text-neutral-600">Sent from the follower over LoRa.</p>
+    </div>
   );
 }
 
