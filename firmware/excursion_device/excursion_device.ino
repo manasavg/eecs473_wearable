@@ -1,12 +1,12 @@
-// Heltec WiFi LoRa 32 V4. Flash this same sketch on every board.
-// GPS TX to GPIO 47, GND to GND, VCC to 5V. Do not use GPIO 16 or 17.
-// GPIO 17 is the OLED data line.
+// Custom ESP32-S3 board (Wio-SX1262 + SAM-M10Q). Flash this same sketch on every board.
+// SAM-M10Q TX (net GPS_TXD) is GPIO 41. SAM-M10Q RX (net GPS_RXD) is GPIO 42.
+// S1 is check-in. S2 is OK. The SK6812 data pin is GPIO 21.
 //
 // Every board boots as a follower and advertises Excursion_XX, where XX is
 // the last byte of its Bluetooth MAC. The phone picks one. That connection
 // makes the board the leader. Disconnect and it is a follower again.
 // The leader asks each other board by id, so the two followers do not
-// transmit at the same time. The OLED is only used for check-in.
+// transmit at the same time.
 
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -14,36 +14,35 @@
 #include <BLE2902.h>
 
 #include <RadioLib.h>
-#include <U8x8lib.h>
-#include <Wire.h>
+#include <SPI.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <esp_mac.h>
 #include <esp_system.h>
 
-#define OLED_SDA    17
-#define OLED_SCL    18
-#define OLED_RST    21
-#define VEXT_CTRL   36
+// Sheet net -> ESP32-S3 GPIO. The net name is not the module pin.
+#define LORA_NSS    6   // net GPIO6,  Wio pin NSS
+#define LORA_SCK    1   // net GPIO11, Wio pin SCK
+#define LORA_MISO   5   // net GPIO7,  Wio pin MISO
+#define LORA_MOSI   0   // net GPIO12, Wio pin MOSI
+#define LORA_RF_SW  3   // net GPIO9,  Wio pin RF_SW. High is receive.
+// The LoRa sheet does not connect these to an ESP pin:
+//   NRST is net GPIO13, and that wire stops between TXD0 and IO0.
+//   BUSY is tied to ESP_3V3.
+//   DIO1 has no net.
+#define LORA_DIO1   -1
+#define LORA_RST    -1
+#define LORA_BUSY   -1
 
-#define LORA_NSS    8
-#define LORA_DIO1   14
-#define LORA_RST    12
-#define LORA_BUSY   13
+#define BOARD_LED   21  // net GPIO38, SK6812 DIN
 
-#define FEM_EN      2
-#define FEM_PA      5
-#define BOARD_LED   38
-#define FEM_POWER   7
+#define BTN_CHECKIN_PIN 9  // S1, net GPIO3
+#define BTN_OK_PIN      8  // S2, net GPIO4
 
-#define BTN_CHECKIN_PIN 4
-#define BTN_OK_PIN      6
-#define RX_LED_PIN      40
-
-#define GPS_RX_PIN  47
-#define GPS_TX_PIN  48
-#define GPS_BAUD    9600
+#define GPS_RX_PIN  41  // ESP receives the SAM-M10Q TX pin
+#define GPS_TX_PIN  42  // ESP transmits to the SAM-M10Q RX pin
+#define GPS_BAUD    38400
 
 #define FOLLOWER_SLOTS 2
 #define BLE_PKT_MAX 20
@@ -116,8 +115,8 @@ char bleName[20] = "Excursion_01";
 volatile bool wantLeader = false;
 bool isLeader = false;
 
-U8X8_SSD1306_128X64_NONAME_SW_I2C u8x8(OLED_SCL, OLED_SDA, OLED_RST);
 SX1262 radio = new Module(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY);
+bool radioReady = false;
 
 BLEServer *pServer = NULL;
 BLECharacteristic *pTxCharacteristic;
@@ -141,15 +140,15 @@ void clipCopy(char *dst, const char *src) {
 }
 
 void drawScreen() {
-  u8x8.clearDisplay();
-  u8x8.setCursor(0, 0);
-  u8x8.print(scr1);
-  u8x8.setCursor(0, 2);
-  u8x8.print(scr2);
+  Serial.print("SCREEN ");
+  Serial.print(scr1);
+  Serial.print(" | ");
+  Serial.print(scr2);
   if (scr3[0]) {
-    u8x8.setCursor(0, 4);
-    u8x8.print(scr3);
+    Serial.print(" | ");
+    Serial.print(scr3);
   }
+  Serial.println();
   scrDirty = false;
   lastScrMs = millis();
 }
@@ -168,14 +167,17 @@ void printScreen(String line1, String line2, String line3 = "") {
   scrDirty = true;
 }
 
+void rfReceive() {
+  digitalWrite(LORA_RF_SW, HIGH);
+}
+
+void rfTransmit() {
+  digitalWrite(LORA_RF_SW, LOW);
+}
+
 void showRangeLight() {
-  if (!isLeader && rangeAlarm) {
-    rgbLedWrite(BOARD_LED, 255, 0, 0);
-    digitalWrite(RX_LED_PIN, HIGH);
-  } else {
-    rgbLedWrite(BOARD_LED, 0, 0, 0);
-    digitalWrite(RX_LED_PIN, LOW);
-  }
+  if (!isLeader && rangeAlarm) rgbLedWrite(BOARD_LED, 255, 0, 0);
+  else rgbLedWrite(BOARD_LED, 0, 0, 0);
 }
 
 void applyRangeAlarm(bool on) {
@@ -184,14 +186,14 @@ void applyRangeAlarm(bool on) {
 }
 
 bool startLoRa(const char *msg) {
-  if (radioTx || msg == NULL || msg[0] == 0) return false;
+  if (!radioReady || radioTx || msg == NULL || msg[0] == 0) return false;
   Serial.print("\n[Transmitting]: ");
   Serial.println(msg);
   rgbLedWrite(BOARD_LED, 0, 0, 255);
-  digitalWrite(FEM_PA, HIGH);
+  rfTransmit();
   int txState = radio.startTransmit(msg);
   if (txState != RADIOLIB_ERR_NONE) {
-    digitalWrite(FEM_PA, LOW);
+    rfReceive();
     showRangeLight();
     Serial.print(" -> TX start failed, code: ");
     Serial.println(txState);
@@ -211,12 +213,12 @@ void queueLoRa(const char *msg) {
 }
 
 void finishTxIfDone() {
-  if (!radioTx) return;
-  bool irq = digitalRead(LORA_DIO1) == HIGH;
+  if (!radioReady || !radioTx) return;
+  bool irq = LORA_DIO1 >= 0 && digitalRead(LORA_DIO1) == HIGH;
   bool stuck = millis() - radioTxMs > 3000;
   if (!irq && !stuck) return;
   radio.finishTransmit();
-  digitalWrite(FEM_PA, LOW);
+  rfReceive();
   radioTx = false;
   Serial.println(" -> TX done");
   showRangeLight();
@@ -708,13 +710,6 @@ void setup() {
   while (!Serial && millis() - usbWait < 2000) delay(10);
   Serial.println("BOOT");
 
-  pinMode(VEXT_CTRL, OUTPUT);
-  digitalWrite(VEXT_CTRL, LOW);
-  delay(100);
-
-  pinMode(RX_LED_PIN, OUTPUT);
-  digitalWrite(RX_LED_PIN, LOW);
-
   uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
   esp_read_mac(mac, ESP_MAC_BT);
   nodeId = mac[5] == 0 ? 1 : mac[5];
@@ -728,7 +723,7 @@ void setup() {
     if (i < 5) Serial.print(':');
   }
   Serial.println();
-  Serial.println("GPS UART is Serial2 RX GPIO 47 at 9600. NEO-6M TX goes there.");
+  Serial.println("GPS UART is Serial2 RX GPIO 41 at 38400. SAM-M10Q TX goes there.");
   Serial2.setRxBufferSize(2048);
   Serial2.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
 
@@ -763,43 +758,28 @@ void setup() {
   Serial.print("Advertising ");
   Serial.println(bleName);
 
-  pinMode(OLED_RST, OUTPUT);
-  digitalWrite(OLED_RST, LOW);
-  delay(20);
-  digitalWrite(OLED_RST, HIGH);
-  delay(20);
-  Serial.println("SCREEN");
-  u8x8.begin();
-  u8x8.setPowerSave(0);
-  u8x8.setFlipMode(1);
-  u8x8.setFont(u8x8_font_chroma48medium8_r);
-
-  pinMode(FEM_POWER, OUTPUT);
-  digitalWrite(FEM_POWER, HIGH);
-  delay(10);
-  pinMode(FEM_EN, OUTPUT);
-  digitalWrite(FEM_EN, HIGH);
-  pinMode(FEM_PA, OUTPUT);
-  digitalWrite(FEM_PA, LOW);
-  delay(10);
-
+  pinMode(LORA_RF_SW, OUTPUT);
+  rfReceive();
   pinMode(BTN_CHECKIN_PIN, INPUT_PULLUP);
   pinMode(BTN_OK_PIN, INPUT_PULLUP);
 
-  int state = radio.begin(915.0, 125.0, 9, 5, 0x12, 10, 8, 1.8);
-  if (state == RADIOLIB_ERR_NONE) {
-    Serial.println("SX1262 Init Success!");
+  if (LORA_DIO1 < 0 || LORA_RST < 0 || LORA_BUSY < 0) {
+    Serial.println("SX1262 IRQ, reset, and busy are not connected on this PCB.");
+    Serial.println("NSS GPIO6, SCK GPIO1, MOSI GPIO0, MISO GPIO5, RF_SW GPIO3.");
   } else {
-    Serial.print("SX1262 Init Failed, Code: ");
-    Serial.println(state);
-    while (true) {
-      delay(1000);
-      Serial.println(bleName);
-      yield();
+    SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_NSS);
+    int state = radio.begin(915.0, 125.0, 9, 5, 0x12, 10, 8, 1.8);
+    if (state == RADIOLIB_ERR_NONE) {
+      radioReady = true;
+      radio.setDio2AsRfSwitch(true);
+      rfReceive();
+      radio.startReceive();
+      Serial.println("SX1262 Init Success!");
+    } else {
+      Serial.print("SX1262 Init Failed, Code: ");
+      Serial.println(state);
     }
   }
-  radio.setDio2AsRfSwitch(true);
-  radio.startReceive();
   Serial.println("ROLE FOLLOWER");
 }
 
@@ -812,7 +792,7 @@ void loop() {
   }
   serviceReply();
 
-  if (!radioTx && digitalRead(LORA_DIO1) == HIGH) {
+  if (radioReady && !radioTx && LORA_DIO1 >= 0 && digitalRead(LORA_DIO1) == HIGH) {
     String str;
     int radioState = radio.readData(str);
     radio.startReceive();
@@ -824,7 +804,6 @@ void loop() {
       Serial.print(radio.getRSSI());
       Serial.println(" dBm");
       rgbLedWrite(BOARD_LED, 0, 255, 0);
-      digitalWrite(RX_LED_PIN, HIGH);
       rxLedOnTime = millis();
       rxLedActive = true;
       if (isLeader) handleLeaderRx(str);

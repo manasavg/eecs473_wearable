@@ -6,7 +6,7 @@ All three boards run `firmware/excursion_device/excursion_device.ino`. Each one 
 
 The leader asks each follower by id (`PING 163`, `PING 163 FAR`, `PING 163 NEAR`) so the two followers do not transmit at the same time. A follower answers `POS 163 42.331427 -83.045754`. `FAR` turns that follower light on. `NEAR` turns it off. The OK button sends `OK 163`.
 
-Each NEO-6M TX goes to that board's GPIO 47, GND to GND, VCC to 5V. Do not use GPIO 16 or 17. GPIO 17 is the OLED data line. The antennas need a view of the sky. The OLED is only for check-in. Compile the sketch as the ESP32 Heltec board.
+The custom board uses a SAM-M10Q and a Wio-SX1262. The GPS module TX goes to GPIO 41 and the module RX goes to GPIO 42, at 38400 baud. S1 is check-in (GPIO 9). S2 is OK (GPIO 8). The SK6812 data pin is GPIO 21. LoRa SPI is NSS GPIO 6, SCK GPIO 1, MOSI GPIO 0, MISO GPIO 5, and the RF switch is GPIO 3. Compile the sketch as ESP32-S3.
 
 ## Run
 
@@ -21,9 +21,9 @@ On the iPhone project: `git pull`, then `npm run cap:sync`, then Run in Xcode. T
 
 ## Flash
 
-Flash `firmware/excursion_device/excursion_device.ino` onto all three Heltecs. The old `leader_device` and `follower_device` sketches are retired and will not compile.
+Flash `firmware/excursion_device/excursion_device.ino` onto all three boards. The old `leader_device` and `follower_device` sketches are retired and will not compile.
 
-The serial monitor is 115200. At boot each board prints `NODE Excursion_XX` and its MAC so you can match the list in the app. GPS is 9600 on Serial2, not the USB monitor.
+The serial monitor is 115200. At boot each board prints `NODE Excursion_XX` and its MAC so you can match the list in the app. GPS is 38400 on Serial2, not the USB monitor.
 
 ```bash
 npm test
