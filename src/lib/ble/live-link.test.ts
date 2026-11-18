@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { eventsFromNotify, isFollowerOkSignal, parseLiveNotify } from "./live-link.ts";
+import { eventsFromNotify, isFollowerHelpSignal, isFollowerOkSignal, parseLiveNotify } from "./live-link.ts";
 import { encodeFollower, encodeLeader } from "./protocol.ts";
 import { Status, type FollowerInfo } from "./types.ts";
 
@@ -10,8 +10,17 @@ describe("parseLiveNotify", () => {
     assert.equal(sample.text, "OK");
     assert.equal(sample.counter, null);
     assert.equal(isFollowerOkSignal(sample.text), true);
+    assert.equal(isFollowerHelpSignal(sample.text), false);
     assert.equal(isFollowerOkSignal("OK 2"), true);
     assert.equal(isFollowerOkSignal("CHECK IN"), false);
+  });
+
+  it("reads NEEDS HELP as text, not as a GPS packet", () => {
+    const sample = parseLiveNotify(new TextEncoder().encode("NEEDS HELP"));
+    assert.equal(sample.text, "NEEDS HELP");
+    assert.equal(sample.gps, null);
+    assert.equal(isFollowerHelpSignal(sample.text), true);
+    assert.equal(isFollowerOkSignal(sample.text), false);
   });
 
   it("reads the one-byte counter the sketch notifies every 3 seconds", () => {

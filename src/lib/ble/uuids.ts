@@ -7,11 +7,10 @@
  *   CHARACTERISTIC_UUID_RX 0be48bf3-86c4-4d13-8e2c-2ac0a569817c  write
  *   CHARACTERISTIC_UUID_TX 209989cd-1fc7-4eb1-979e-690ba55053da  notify
  *
- * setup() does not add the service UUID to the advertising packet. The phone
- * finds names that start with Excursion_, then opens this service. loop() notifies
- * one uint8 on TX every 3 seconds, and a 10-byte GPS fix when the NEO-6M
- * reports RMC or GGA. onWrite on RX treats a first byte of 1 as the flag
- * that transmits LoRa "CHECK IN".
+ * setup() puts the Excursion_ name in the advertising packet. The phone
+ * finds that name, then opens this service. A write whose first byte is 1
+ * makes the leader send LoRa "CHECK IN". The leader notifies "OK" or
+ * "NEEDS HELP" when the follower presses S1 or S2.
  *
  * Appendix C characteristic UUIDs below are not on that sketch. The transport
  * subscribes to them only when the ESP32 adds them to this same service.

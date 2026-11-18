@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Excursion",
-  description: "Pick any Excursion board as the leader. The other two stay followers.",
+  description: "Check in from the leader phone. The follower answers OK or needs help.",
   applicationName: "Excursion",
   appleWebApp: {
     capable: true,

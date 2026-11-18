@@ -149,6 +149,13 @@ export function isFollowerOkSignal(text: string | null | undefined): boolean {
   return msg === "OK" || msg.startsWith("OK ");
 }
 
+/** The follower notifies this after S2. */
+export function isFollowerHelpSignal(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const msg = text.trim().toUpperCase();
+  return msg === "HELP" || msg === "NEEDS HELP" || msg.startsWith("NEEDS HELP ");
+}
+
 /** One notification, as the events the dashboard already understands. */
 export function eventsFromNotify(bytes: Uint8Array): BleEvent[] {
   const sample = parseLiveNotify(bytes);

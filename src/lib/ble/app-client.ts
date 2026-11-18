@@ -1,7 +1,7 @@
 import { isOutOfRange } from "../geo";
 import { BROADCAST_ID, DEFAULT_THRESHOLD_M } from "./constants";
 import { createTransport, type LinkMode } from "./create-transport";
-import { isFollowerOkSignal } from "./live-link";
+import { isFollowerHelpSignal, isFollowerOkSignal } from "./live-link";
 import { clampThreshold } from "./protocol";
 import type { BleEvent, BlePeer, BleTransport } from "./transport";
 import { CmdType, Status, type FollowerInfo, type LabSample } from "./types";
@@ -106,6 +106,8 @@ export interface AppState {
   groupOkAt: number | null;
   /** Board id from that OK, when the radio included one. */
   groupOkId: number | null;
+  /** Last answer from the follower board. S1 is OK. S2 is needs help. */
+  followerReport: "none" | "ok" | "help";
   /** Null until the first GPS packet. False when the NEO-6M has not locked. */
   gpsFix: boolean | null;
   gpsLat: number | null;
@@ -138,6 +140,7 @@ export function createInitialState(thresholdMeters = DEFAULT_THRESHOLD_M): AppSt
     groupCheckInAt: null,
     groupOkAt: null,
     groupOkId: null,
+    followerReport: "none",
     gpsFix: null,
     gpsLat: null,
     gpsLon: null,
@@ -365,7 +368,7 @@ export class ExcursionAppClient {
     }
     const now = Date.now();
     this.commit(
-      { ...this.state, groupCheckInAt: now, groupOkAt: null, groupOkId: null, error: null },
+      { ...this.state, groupCheckInAt: now, groupOkAt: null, groupOkId: null, followerReport: "none", error: null },
       { id: nextId(), at: now, kind: "checkin" },
     );
   }
@@ -428,6 +431,8 @@ export class ExcursionAppClient {
       case "live": {
         const now = Date.now();
         const followerOk = isFollowerOkSignal(event.text);
+        const followerHelp = isFollowerHelpSignal(event.text);
+        const followerReport = followerHelp ? "help" : followerOk ? "ok" : this.state.followerReport;
         const gps = event.gps;
         let followers = this.state.followers;
         if (event.followerGoneId != null) {
@@ -463,6 +468,7 @@ export class ExcursionAppClient {
               lastPacketAt: now,
               groupOkAt: followerOk ? now : this.state.groupOkAt,
               groupOkId: followerOk ? (event.okId ?? null) : this.state.groupOkId,
+              followerReport,
               gpsFix: gps ? gps.fix : this.state.gpsFix,
               gpsLat: gps ? gps.lat : this.state.gpsLat,
               gpsLon: gps ? gps.lon : this.state.gpsLon,

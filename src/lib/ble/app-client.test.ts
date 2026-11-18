@@ -78,6 +78,18 @@ describe("ExcursionAppClient", () => {
     await client.disconnect();
   });
 
+  it("shows needs help when the follower sends NEEDS HELP", async () => {
+    const transport = new ScriptedTransport();
+    const client = new ExcursionAppClient();
+    await client.connectDevice("beacon", transport);
+    await client.sendCheckIn(BROADCAST_ID);
+    assert.equal(client.getState().followerReport, "none");
+    transport.emit({ type: "live", counter: null, text: "NEEDS HELP", hex: "4e 45 45 44 53" });
+    assert.equal(client.getState().followerReport, "help");
+    assert.equal(client.getState().groupOkAt, null);
+    await client.disconnect();
+  });
+
   it("shows the group OK only after the leader notifies OK", async () => {
     const transport = new ScriptedTransport();
     const client = new ExcursionAppClient();
@@ -90,6 +102,7 @@ describe("ExcursionAppClient", () => {
     assert.equal(client.getState().groupOkAt, null);
     transport.emit({ type: "live", counter: null, text: "OK", hex: "4f 4b" });
     assert.ok(client.getState().groupOkAt);
+    assert.equal(client.getState().followerReport, "ok");
     assert.equal(client.getState().activity[0]?.kind, "answered");
     await client.disconnect();
   });
