@@ -13,6 +13,7 @@ export function useCompass() {
 
   const listen = useCallback(() => {
     stopRef.current?.();
+    let latestHeading: number | null = null;
     const onEvent = (event: Event) => {
       const sample = event as OrientationWithCompass;
       const next = headingFromOrientation({
@@ -20,11 +21,13 @@ export function useCompass() {
         alpha: sample.alpha,
         absolute: sample.absolute,
       });
-      if (next != null) setHeading(next);
+      if (next != null) latestHeading = next;
     };
     window.addEventListener("deviceorientationabsolute", onEvent);
     window.addEventListener("deviceorientation", onEvent);
+    const renderTimer = window.setInterval(() => setHeading(latestHeading), 200);
     stopRef.current = () => {
+      window.clearInterval(renderTimer);
       window.removeEventListener("deviceorientationabsolute", onEvent);
       window.removeEventListener("deviceorientation", onEvent);
     };
@@ -32,8 +35,8 @@ export function useCompass() {
 
   useEffect(() => {
     const requestPermission = (
-      DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<PermissionState> }
-    ).requestPermission;
+      window.DeviceOrientationEvent as { requestPermission?: () => Promise<PermissionState> } | undefined
+    )?.requestPermission;
     if (typeof requestPermission === "function") {
       setNeedsGesture(true);
       return () => stopRef.current?.();
@@ -44,11 +47,11 @@ export function useCompass() {
 
   const enable = useCallback(async () => {
     const requestPermission = (
-      DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<PermissionState> }
-    ).requestPermission;
+      window.DeviceOrientationEvent as { requestPermission?: () => Promise<PermissionState> } | undefined
+    )?.requestPermission;
     if (typeof requestPermission === "function") {
       try {
-        const result = await requestPermission();
+        const result = await requestPermission.call(window.DeviceOrientationEvent);
         if (result !== "granted") {
           setDenied(true);
           return;

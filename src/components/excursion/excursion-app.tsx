@@ -1,172 +1,449 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { BROADCAST_ID } from "@/lib/ble/constants";
-import type { AppState } from "@/lib/ble/app-client";
-import { isNativeShell } from "@/lib/ble/create-transport";
-import { webBluetoothAvailable } from "@/lib/ble/web-bluetooth-transport";
-import { BLE_NAME_PREFIX } from "@/lib/ble/uuids";
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CHECK_IN_TIMEOUT_MS, type FollowerCheckIn } from "@/lib/ble/app-client";
+import type { BlePeer } from "@/lib/ble/transport";
+import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBearing } from "@/lib/geo";
+import { FollowerReply, LEADER_KEY, RadioSetupPanel } from "./radio-setup";
+import { useRadioCompass } from "./use-radio-compass";
 import { useExcursion } from "./use-excursion";
+
+const alerts = registerPlugin<{
+  enable(): Promise<{ granted: boolean }>;
+  notify(options: { title: string; body: string }): Promise<void>;
+}>("ExcursionAlerts");
+
+const FIX_MAX_AGE = 180_000;
+const HELP_CONFIRMATION_MS = 15_000;
+const DISCOVERY_MAX_AGE = 15 * 60_000;
+const fresh = (at: number | null | undefined, now: number) => at != null && now - at <= FIX_MAX_AGE;
+const nodeName = (id: number) => `!${id.toString(16).padStart(8, "0")}`;
+
+function radioDetails(id: number, heardAt: number | null | undefined) {
+  const heard = heardAt == null ? "No last-heard time" : `Last heard ${new Date(heardAt).toLocaleString([], {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  })}`;
+  return `${nodeName(id)} · ${heard}`;
+}
+
+function checkInLabel(checkIn: FollowerCheckIn, now: number) {
+  if (["waiting", "received"].includes(checkIn.status) && now - checkIn.sentAt >= CHECK_IN_TIMEOUT_MS) {
+    return "No reply";
+  }
+  return {
+    sending: "Sending check-in", waiting: "Waiting for reply", received: "Radio received · waiting for reply",
+    ok: "OK", help: "Needs help", noAnswer: "Radio did not answer", failed: "Check-in failed",
+  }[checkIn.status];
+}
+
+function readRadioIds(key: string): number[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(saved) ? [...new Set(saved.filter(Number.isInteger))] : [];
+  } catch {
+    return [];
+  }
+}
+
+function readGroup() {
+  if (typeof localStorage === "undefined") return { leader: null, radios: [] };
+  const saved = localStorage.getItem(LEADER_KEY);
+  const leader = saved && /^![\da-f]{8}$/i.test(saved) ? Number.parseInt(saved.slice(1), 16) : null;
+  const radios = readRadioIds("excursion-group-radios");
+  return {
+    leader,
+    radios: leader == null ? radios : [...new Set([leader, ...radios, ...readRadioIds(`excursion-leader-${leader}-followers`)])],
+  };
+}
 
 export function ExcursionApp() {
   const app = useExcursion();
   const { state } = app;
-  const linked = state.connection === "connected";
-  const onLink = state.mode !== "idle";
-  const [ble, setBle] = useState<boolean | null>(null);
-  const [nativeShell, setNativeShell] = useState(false);
-  const [looked, setLooked] = useState(false);
-  const answer = answerView(state);
+  const online = state.connection === "connected";
+  const [screen, setScreen] = useState<"setup" | "leader" | "follower">("setup");
+  const [group, setGroup] = useState(readGroup);
+  const [known, setKnown] = useState<Record<number, { name?: string; heardAt?: number | null; verified?: boolean }>>({});
+  const [hidden, setHidden] = useState(() => {
+    if (typeof localStorage === "undefined") return [];
+    const leader = readGroup().leader;
+    return localStorage.getItem("excursion-group-hidden") !== null
+      ? readRadioIds("excursion-group-hidden")
+      : readRadioIds(`excursion-leader-${leader}-hidden`);
+  });
+  const [showOlder, setShowOlder] = useState(false);
+  const [pendingLeader, setPendingLeader] = useState<number | null>(null);
+  const connectedId = online ? state.nodeId : null;
+  const connectedName = state.radioSettings?.name || state.deviceName || undefined;
+  const peersByNode = useRef(new Map<number, BlePeer>());
 
   useEffect(() => {
-    const native = isNativeShell();
-    setNativeShell(native);
-    setBle(native || webBluetoothAvailable());
-  }, []);
+    if (connectedId != null && app.connectedPeer) peersByNode.current.set(connectedId, app.connectedPeer);
+    if (connectedId == null && state.followers.length === 0) return;
+    setKnown((previous) => {
+      const next = { ...previous };
+      for (const { id, name, heardAt } of state.followers) {
+        const old = next[id];
+        next[id] = { ...old, name: old?.verified ? old.name : name ?? old?.name,
+          heardAt: Math.max(heardAt ?? 0, old?.heardAt ?? 0) || null };
+      }
+      if (connectedId != null) next[connectedId] = { name: connectedName, heardAt: Date.now(), verified: true };
+      return next;
+    });
+  }, [app.connectedPeer, connectedId, connectedName, state.followers]);
+
+  const activeScreen = screen === "leader" && state.nodeId === group.leader ? "leader"
+    : screen === "follower" && state.nodeId != null && state.nodeId !== group.leader ? "follower"
+    : "setup";
+
+  function addRadio(id: number) {
+    setGroup((previous) => ({ ...previous, radios: [...new Set([...previous.radios, id])] }));
+  }
+
+  function removeRadio(id: number) {
+    setGroup((previous) => ({
+      leader: previous.leader === id ? null : previous.leader,
+      radios: previous.radios.filter((radio) => radio !== id),
+    }));
+  }
+
+  function updateHidden(ids: number[]) {
+    localStorage.setItem("excursion-group-hidden", JSON.stringify(ids));
+    setHidden(ids);
+  }
+
+  const openLeader = useCallback((id: number) => {
+    localStorage.setItem(LEADER_KEY, nodeName(id));
+    localStorage.setItem("excursion-group-radios", JSON.stringify(group.radios));
+    localStorage.setItem(`excursion-leader-${id}-followers`, JSON.stringify(group.radios.filter((radio) => radio !== id)));
+    setPendingLeader(null);
+    setScreen("leader");
+  }, [group.radios]);
+
+  async function connectLeader() {
+    const id = group.leader;
+    if (id == null) return;
+    if (connectedId === id) {
+      openLeader(id);
+      return;
+    }
+    const peer = peersByNode.current.get(id);
+    if (peer) {
+      setPendingLeader(id);
+      await app.connectPeer(peer);
+    }
+  }
+
+  useEffect(() => {
+    if (pendingLeader == null || app.busy) return;
+    if (pendingLeader === connectedId && pendingLeader === group.leader) openLeader(pendingLeader);
+    else if (connectedId != null || state.error) setPendingLeader(null);
+  }, [app.busy, connectedId, group.leader, openLeader, pendingLeader, state.error]);
+
+  const candidates = Object.entries(known).map(([id, radio]) => ({ id: Number(id), ...radio }))
+    .filter(({ id }) => !group.radios.includes(id) && !hidden.includes(id));
+  const recent = candidates.filter(({ id, heardAt }) => id === connectedId || (heardAt != null && Date.now() - heardAt <= DISCOVERY_MAX_AGE));
+  const older = candidates.filter((radio) => !recent.includes(radio));
+  const names = new Set<string>();
+  const duplicateNames = new Set<string | undefined>();
+  for (const { name } of Object.values(known)) {
+    if (!name) continue;
+    if (names.has(name)) duplicateNames.add(name);
+    names.add(name);
+  }
+  const leaderAvailable = group.leader != null && (group.leader === connectedId || peersByNode.current.has(group.leader));
+  const appError = app.scanError || state.error;
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-4 py-6">
-      <h1 className="text-xl font-semibold">Excursion</h1>
-
-      {!onLink ? (
-        <div className="mt-6 flex flex-col gap-4">
-          <p className="text-sm text-neutral-600">
-            Pick the {BLE_NAME_PREFIX} board that should be the leader. The other board is the follower.
-          </p>
-          {(state.error || app.scanError) && (
-            <p className="text-sm text-red-700" role="alert">
-              {state.error || app.scanError}
-            </p>
-          )}
-          {nativeShell ? (
-            <>
-              <button
-                type="button"
-                className="h-11 border border-black bg-black text-white disabled:opacity-40"
-                disabled={ble === false || app.busy || app.scanning}
-                onClick={() => {
-                  setLooked(true);
-                  void app.lookForDevices();
-                }}
-              >
-                {app.scanning ? "Looking" : "Find devices"}
-              </button>
-              {app.scanning && app.peers.length === 0 && (
-                <p className="text-sm text-neutral-600">Looking for Excursion boards…</p>
-              )}
-              {app.peers.length > 0 && (
-                <ul className="flex flex-col gap-2">
-                  {app.peers.map((peer) => (
-                    <li key={peer.deviceId}>
-                      <button
-                        type="button"
-                        className="flex h-14 w-full items-center justify-between border border-neutral-300 bg-white px-3 text-left disabled:opacity-40"
-                        disabled={app.busy}
-                        onClick={() => void app.connectPeer(peer)}
-                      >
-                        <span className="font-medium">{peer.name}</span>
-                        <span className="text-sm text-neutral-600">{app.busy ? "Connecting" : "Make leader"}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {looked && !app.scanning && app.peers.length === 0 && !app.scanError && (
-                <p className="text-sm text-neutral-600">No boards in range. Power both on, then look again.</p>
-              )}
-            </>
-          ) : (
-            <button
-              type="button"
-              className="h-11 border border-black bg-black text-white disabled:opacity-40"
-              disabled={ble === false || app.busy}
-              onClick={() => void app.connectBeacon(false)}
-            >
-              {app.busy ? "Connecting" : "Connect"}
+    <main className="console">
+      <header className="masthead">
+        <div><p className="kicker">GROUP CHECK-INS</p><h1>Excursion</h1></div>
+        <span className="connection"><i data-online={online} />{online ? "Connected" : state.connection === "reconnecting" ? "Reconnecting" : state.connection === "scanning" ? "Connecting" : "Offline"}</span>
+      </header>
+      {appError && <p className="warning" role="alert">{appError}</p>}
+      {activeScreen === "setup" && (
+        <section className="panel">
+          <h2>Connect group</h2>
+          <p>Add your radios and choose one leader. All other selected radios are followers.</p>
+          <fieldset>
+            <legend>Group radios</legend>
+            {group.radios.length === 0 && <p>Connect a radio to start adding your group.</p>}
+            {group.radios.map((id) => (
+              <div className="follower" key={id}>
+                <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
+                  <small className="peer-details">{nodeName(id)}{connectedId === id ? " · Connected" : known[id]?.verified ? " · Verified over Bluetooth" : ""}</small>
+                </div>
+                <div className="actions">
+                  <label><input className="leader-choice" type="radio" name="group-leader" checked={group.leader === id} disabled={app.busy}
+                    onChange={() => setGroup((previous) => ({ ...previous, leader: id }))} /> Leader</label>
+                  {group.leader !== id && <small>Follower</small>}
+                  <button className="secondary" disabled={app.busy} onClick={() => removeRadio(id)} aria-label={`Remove ${nodeName(id)}`}>Remove</button>
+                </div>
+              </div>
+            ))}
+          </fieldset>
+          <div className="actions">
+            <button disabled={!leaderAvailable || app.busy} onClick={() => void connectLeader()}>
+              {group.leader === connectedId && connectedId != null ? "Open leader dashboard" : "Connect leader and open dashboard"}
             </button>
+          </div>
+          {group.leader != null && !leaderAvailable && <p>Connect the selected leader below to open its dashboard.</p>}
+          {older.length > 0 && <button className="secondary" onClick={() => setShowOlder(!showOlder)}>
+            {showOlder ? "Hide older radios" : `Show older radios (${older.length})`}
+          </button>}
+          {candidates.some(({ name }) => duplicateNames.has(name)) && (
+            <p>Some radios share a name. Connect the physical radio below, then tap Add connected radio to use its exact ID.</p>
           )}
-          {app.rememberedName && (
-            <button
-              type="button"
-              className="h-11 border border-neutral-300 bg-white disabled:opacity-40"
-              disabled={app.busy}
-              onClick={() => void app.connectBeacon(true)}
-            >
-              Reconnect {app.rememberedName}
-            </button>
-          )}
-          {ble === false && (
-            <p className="text-sm text-neutral-600">
-              {nativeShell ? "Bluetooth is unavailable." : "This browser has no Bluetooth. On iPhone, run the Xcode app."}
-            </p>
-          )}
+          {(showOlder ? [...recent, ...older] : recent).map(({ id, name, heardAt, verified }) => (
+            <div className="follower" key={id}>
+              <div><strong>{name ?? nodeName(id)}</strong><small className="peer-details">
+                {radioDetails(id, heardAt)}{verified ? " · Verified over Bluetooth" : duplicateNames.has(name) ? " · Same name, ID unverified" : ""}
+              </small></div>
+              <div className="actions">
+                <button className="secondary" disabled={app.busy || (!verified && duplicateNames.has(name))} onClick={() => addRadio(id)}>Add</button>
+                <button className="secondary" onClick={() => updateHidden([...hidden, id])} aria-label={`Hide ${nodeName(id)}`}>Hide</button>
+              </div>
+            </div>
+          ))}
+          {hidden.length > 0 && <button className="secondary" onClick={() => updateHidden([])}>Show hidden radios again</button>}
+        </section>
+      )}
+      <section className="panel radio">
+        <div>
+          <h2>{activeScreen === "setup" ? "Connect a radio" : activeScreen === "leader" ? "Leader dashboard" : "Follower dashboard"}</h2>
+          <p>{connectedName ?? (state.connection === "scanning" ? "Confirm the Bluetooth PIN if prompted." : "Connect radios over Bluetooth one at a time.")}</p>
+          {connectedId != null && <small className="peer-details">Radio ID {nodeName(connectedId)}</small>}
         </div>
-      ) : (
-        <div className="mt-6 flex flex-col gap-6">
-          <p className="text-sm text-neutral-600">
-            {linked ? "Leader connected" : state.connection === "scanning" ? "Connecting" : "Disconnected"}
-            {state.deviceName ? ` · ${state.deviceName}` : ""}
-          </p>
-          {state.error && (
-            <p className="text-sm text-red-700" role="alert">
-              {state.error}{" "}
-              <button type="button" className="underline" onClick={app.dismissError}>
-                Dismiss
-              </button>
-            </p>
-          )}
-
-          <section>
-            <p className={`text-4xl font-semibold ${answer.tone}`}>{answer.title}</p>
-            <p className="mt-2 text-sm text-neutral-600">{answer.detail}</p>
-            <button
-              type="button"
-              className="mt-4 h-11 w-full border border-black bg-black text-white disabled:opacity-40"
-              disabled={!linked || app.busy}
-              onClick={() => void app.checkIn(BROADCAST_ID)}
-            >
-              Check in
+        <div className="actions">
+          {activeScreen === "setup" && connectedId != null && !group.radios.includes(connectedId) &&
+            <button disabled={app.busy} onClick={() => addRadio(connectedId)}>Add connected radio</button>}
+          {activeScreen !== "setup" && <button className="secondary" disabled={app.busy} onClick={() => setScreen("setup")}>Edit group or change leader</button>}
+          {state.mode !== "idle" && <button className="secondary" disabled={app.busy} onClick={() => { setScreen("setup"); void app.leave(); }}>Disconnect</button>}
+          {state.mode === "idle" && <>
+            <button disabled={app.busy || app.scanning} onClick={() => void (Capacitor.isNativePlatform() ? app.lookForDevices() : app.connectBeacon())}>
+              {app.scanning ? "Scanning…" : "Find radios"}
             </button>
-          </section>
-
-          <button
-            type="button"
-            className="h-11 border border-neutral-300 bg-white"
-            onClick={() => void app.leave()}
-          >
-            Disconnect
-          </button>
+            {app.rememberedName && <button className="secondary" disabled={app.busy || app.scanning} onClick={() => void app.connectBeacon(true)}>Reconnect</button>}
+          </>}
         </div>
+        {state.mode === "idle" && app.peers.map((peer) => (
+          <button key={peer.deviceId} className="secondary peer" disabled={app.busy}
+            onClick={() => void app.connectPeer(peer)}>{peer.name} <span>Connect</span></button>
+        ))}
+      </section>
+      {state.nodeId != null && (
+        <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId}>
+          {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId} roster={group.radios.filter((id) => id !== group.leader)} />}
+          {activeScreen === "follower" && <FollowerReply app={app} nodeId={state.nodeId} />}
+          {activeScreen === "setup" && connectedId !== group.leader && <button className="secondary" disabled={app.busy}
+            onClick={() => setScreen("follower")}>Open follower dashboard</button>}
+        </RadioSetupPanel>
       )}
     </main>
   );
 }
 
-function answerView(state: AppState): { title: string; detail: string; tone: string } {
-  if (state.followerReport === "help") {
-    return {
-      title: "Needs help",
-      detail: "The follower pressed S2.",
-      tone: "text-red-700",
-    };
+function Group({ app, nodeId, roster }: { app: ReturnType<typeof useExcursion>; nodeId: number; roster: number[] }) {
+  const { state } = app;
+  const storage = `excursion-leader-${nodeId}`;
+  const [limit, setLimit] = useState(() => localStorage.getItem(`${storage}-distance`) ?? "");
+  const [draft, setDraft] = useState(limit);
+  const [now, setNow] = useState(Date.now);
+  const [notificationStatus, setNotificationStatus] = useState("");
+  const [positionRequests, setPositionRequests] = useState<Record<number, string>>({});
+  const compass = useRadioCompass();
+  const [urgent, setUrgent] = useState<Record<string, string>>({});
+  const [dismissedHelp, setDismissedHelp] = useState<Record<number, number>>({});
+  const notifiedHelp = useRef(new Map<number, number>());
+  const outside = useRef(new Set<number>());
+  const online = state.connection === "connected";
+  const nameCounts = new Map<string, number>();
+  for (const { name } of state.followers) {
+    if (name) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   }
-  if (state.followerReport === "ok") {
-    return {
-      title: "OK",
-      detail: "The follower pressed S1.",
-      tone: "text-black",
-    };
+  function radioLabel(id: number, name: string | null | undefined) {
+    if (!name) return nodeName(id);
+    return (nameCounts.get(name) ?? 0) > 1 ? `${name} (${nodeName(id)})` : name;
   }
-  if (state.groupCheckInAt) {
-    return {
-      title: "Waiting",
-      detail: "Check-in is out. S1 on the follower means OK. S2 means needs help.",
-      tone: "text-black",
-    };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const leaderFresh = online && state.gpsFix && fresh(state.gpsAt, now);
+  const rows = roster.map((id) => {
+    const node = state.followers.find((follower) => follower.id === id);
+    const distance = leaderFresh && node?.fix && fresh(node.positionAt, now) &&
+        state.gpsLat != null && state.gpsLon != null && node.lat != null && node.lon != null
+      ? haversineMeters(state.gpsLat, state.gpsLon, node.lat, node.lon) : null;
+    const bearing = distance != null && distance >= 5 &&
+        state.gpsLat != null && state.gpsLon != null && node?.lat != null && node.lon != null
+      ? bearingDegrees(state.gpsLat, state.gpsLon, node.lat, node.lon) : null;
+    return { id, node, distance, bearing, name: radioLabel(id, node?.name) };
+  });
+
+  const availableIds = rows.filter(({ node }) => node).map(({ id }) => id);
+
+  useEffect(() => {
+    if (!online) return;
+    const incoming: Record<string, string> = {};
+    const notify: string[] = [];
+    for (const { id, distance, name } of rows) {
+      const helpCount = state.helpCount[id] ?? 0;
+      if (helpCount > (notifiedHelp.current.get(id) ?? 0)) {
+        notifiedHelp.current.set(id, helpCount);
+        if (state.responses[id]?.status === "help") {
+          notify.push(`${name} needs help.`);
+        }
+      }
+      if (!limit || (distance != null && distance <= Number(limit))) {
+        outside.current.delete(id);
+      } else if (distance != null && !outside.current.has(id)) {
+        outside.current.add(id);
+        incoming[`distance-${id}`] = `${name} is out of bounds (${Math.round(distance)} m away).`;
+      }
+    }
+    if (Object.keys(incoming).length > 0) setUrgent((previous) => ({ ...previous, ...incoming }));
+    if (Capacitor.isNativePlatform()) {
+      for (const body of [...notify, ...Object.values(incoming)]) {
+        void alerts.notify({ title: "Excursion alert", body }).catch((error: Error) => setNotificationStatus(error.message));
+      }
+    }
+  }, [limit, online, rows, state.helpCount, state.responses]);
+
+  async function requestFix(id: number) {
+    let status = "GPS request sent. Waiting for a position report.";
+    try {
+      await app.requestPosition(id);
+    } catch (error) {
+      status = error instanceof Error ? error.message : "Could not request a position.";
+    }
+    setPositionRequests((previous) => ({ ...previous, [id]: status }));
   }
-  return {
-    title: "No answer yet",
-    detail: "Press check in, then the follower answers on the board.",
-    tone: "text-black",
-  };
+
+  async function enableAlerts() {
+    try {
+      const { granted } = await alerts.enable();
+      setNotificationStatus(granted ? "Phone alerts enabled." : "Allow notifications in system settings.");
+    } catch {
+      setNotificationStatus("Could not enable phone alerts.");
+    }
+  }
+
+  return (
+    <>
+      {rows.map(({ id, name }) => {
+        const response = state.responses[id];
+        const count = state.helpCount[id];
+        if (response?.status === "help" && dismissedHelp[id] !== count) {
+          return <div key={id} className="warning urgent" role="alert">
+            <strong>{name} needs help.</strong>
+            <button className="secondary" onClick={() => setDismissedHelp((previous) => ({ ...previous, [id]: count }))}>
+              Dismiss
+            </button>
+          </div>;
+        }
+        if (response?.helpResolvedAt != null && now - response.helpResolvedAt < HELP_CONFIRMATION_MS) {
+          return <div key={id} className="panel" role="status"><strong>{name} says they’re OK.</strong></div>;
+        }
+        return null;
+      })}
+      {Object.entries(urgent).map(([key, message]) => (
+        <div key={key} className="warning urgent" role="alert"><strong>{message}</strong>
+          <button className="secondary" onClick={() => setUrgent((previous) => {
+            const next = { ...previous };
+            delete next[key];
+            return next;
+          })}>Dismiss</button>
+        </div>
+      ))}
+      <section className="panel">
+        <div className="section-heading">
+          <h2>GPS and distance</h2>
+          {compass.supported && <button className="secondary" onClick={compass.toggle} disabled={!online}>
+            {compass.enabled ? "Turn off compass" : "Enable iPhone compass"}
+          </button>}
+        </div>
+        <p>{leaderFresh ? "Leader GPS fix is current." : state.gpsFix ? "Leader GPS fix is stale or has no timestamp." : "Waiting for a GPS fix from the leader radio."}</p>
+        {state.gpsFix && state.gpsLat != null && state.gpsLon != null && (
+          <p className="gps-coordinates">{state.gpsLat.toFixed(5)}, {state.gpsLon.toFixed(5)}</p>
+        )}
+        {compass.status && <p role="status">{compass.status}</p>}
+        {compass.heading != null && <p>Hold the phone flat. Each arrow points relative to the top of the phone.</p>}
+        <form className="actions distance-form" onSubmit={(event) => {
+          event.preventDefault();
+          localStorage.setItem(`${storage}-distance`, draft);
+          setLimit(draft);
+        }}>
+          <label htmlFor="distance">Maximum distance (m)</label>
+          <input type="number" id="distance" min="1" max="100000" step="1" placeholder="Off" value={draft}
+            onChange={(event) => setDraft(event.target.value)} />
+          <button type="submit" className="secondary">Save</button>
+        </form>
+        <p>{limit ? `Alert beyond ${limit} m. Positions expire after 3 minutes.` : "Distance alerts are off."}</p>
+      </section>
+      <section className="panel">
+        <div className="section-heading">
+          <h2>Followers <span>· {roster.length} selected</span></h2>
+          <div className="actions">
+            <button disabled={!online || app.busy || availableIds.length === 0}
+              onClick={() => void app.checkIn(availableIds)}>Check in with group</button>
+            {app.sendingCheckIns && <button className="secondary" onClick={app.cancelQueuedCheckIns}>Cancel unsent check-ins</button>}
+          </div>
+        </div>
+        {app.sendingCheckIns && <p role="status">Sending one check-in at a time so the radio can accept each message.</p>}
+        {rows.length === 0 && <p>Add followers from Connect group to start tracking them.</p>}
+        {rows.map(({ id, node, name, distance, bearing }) => {
+          const response = state.responses[id];
+          const checkIn = state.checkIns[id];
+          const arrow = bearing == null || compass.heading == null ? null : relativeBearing(bearing, compass.heading);
+          const currentFix = node?.fix && fresh(node.positionAt, now);
+          const beyond = distance != null && Boolean(limit) && distance > Number(limit);
+          return (
+            <article key={id} className="follower">
+              <div>
+                <h3>{name}</h3>
+                <p>{radioDetails(id, node?.heardAt)}</p>
+                {!node?.fix && <p>Waiting for a GPS fix from this follower.</p>}
+                {node?.fix && node.lat != null && node.lon != null && (
+                  <p className="gps-coordinates">{currentFix ? "GPS fix" : "Last known fix"} · {node.lat.toFixed(5)}, {node.lon.toFixed(5)}
+                    {node.positionAt != null && ` · ${new Date(node.positionAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
+                  </p>
+                )}
+                <div className="follower-direction">
+                  {arrow != null && <span className="compass-arrow" aria-hidden="true" style={{ transform: `rotate(${arrow}deg)` }}>↑</span>}
+                  <div>
+                    <p>{distance == null ? "Distance unavailable" : `${Math.round(distance)} m away`}
+                      {bearing != null && ` · ${cardinalLabel(bearing)} (${Math.round(bearing) % 360}° true)`}
+                      {beyond && " · Out of bounds"}
+                    </p>
+                    {arrow != null && <p>{guideCue(arrow)}</p>}
+                    {distance != null && bearing == null && <p>Too close for a reliable direction.</p>}
+                  </div>
+                </div>
+                {positionRequests[id] && !currentFix && <p role="status">{positionRequests[id]}</p>}
+                {checkIn && <p>{checkInLabel(checkIn, now)}{checkIn.reason && ` · ${checkIn.reason}`}</p>}
+                {response && <p className={response.status === "help" ? "danger" : "okay"}>
+                  Last reply · {response.status === "help" ? "Needs help" : "OK"} · {new Date(response.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                </p>}
+              </div>
+              <div className="actions">
+                <button disabled={!online || app.busy || !node} onClick={() => void app.checkIn([id])}>Check in</button>
+                <button className="secondary" disabled={!online || app.busy || !node}
+                  onClick={() => void requestFix(id)}>Request GPS fix</button>
+              </div>
+            </article>
+          );
+        })}
+      </section>
+      <section className="panel">
+        <h2>Phone alerts</h2>
+        <p>Keep Excursion open and connected to receive Help and distance alerts.</p>
+        {Capacitor.isNativePlatform() &&
+          <button className="secondary" onClick={() => void enableAlerts()}>Enable phone alerts</button>}
+        {notificationStatus && <p role="status">{notificationStatus}</p>}
+      </section>
+    </>
+  );
 }

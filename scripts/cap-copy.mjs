@@ -15,7 +15,7 @@ const publicDir = join(root, "ios/App/App/public");
 const configPath = join(root, "ios/App/App/capacitor.config.json");
 
 if (!existsSync(join(outDir, "index.html"))) {
-  console.error("The built app is missing. Run git pull, then npm run cap:sync again.");
+  console.error("The built app is missing. Run npm run cap:sync to build it.");
   process.exit(1);
 }
 
@@ -27,6 +27,6 @@ writeFileSync(join(publicDir, "cordova.js"), "");
 writeFileSync(join(publicDir, "cordova_plugins.js"), "");
 
 const config = JSON.parse(readFileSync(join(root, "capacitor.config.json"), "utf8"));
-config.packageClassList = ["BluetoothLe", "LocalNotificationsPlugin"];
+config.packageClassList = ["BluetoothLe"];
 writeFileSync(configPath, `${JSON.stringify(config, null, "\t")}\n`);
 console.log("Copied. Press Run in Xcode.");

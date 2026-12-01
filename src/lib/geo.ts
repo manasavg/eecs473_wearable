@@ -1,3 +1,16 @@
+/** Meters between two GPS coordinates. */
+export function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const radius = 6371000;
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const clamped = Math.min(1, Math.max(0, a));
+  return 2 * radius * Math.asin(Math.sqrt(clamped));
+}
+
 /** Bearing from point 1 to point 2, degrees clockwise from true north. */
 export function bearingDegrees(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = Math.PI / 180;
@@ -13,14 +26,6 @@ export function bearingDegrees(lat1: number, lon1: number, lat2: number, lon2: n
 /** Clockwise degrees from the phone heading to the target. 0 is straight ahead. */
 export function relativeBearing(targetDegrees: number, headingDegrees: number): number {
   return normalizeDegrees(targetDegrees - headingDegrees);
-}
-
-export function isOutOfRange(
-  known: boolean | null,
-  meters: number | null,
-  limitMeters: number,
-): boolean {
-  return known === true && meters != null && Number.isFinite(meters) && meters > limitMeters;
 }
 
 export function cardinalLabel(degrees: number): string {
@@ -47,8 +52,8 @@ export interface OrientationSample {
 /** Phone heading clockwise from north, when the event actually carries one. */
 export function headingFromOrientation(sample: OrientationSample): number | null {
   const ios = sample.webkitCompassHeading;
-  if (typeof ios === "number" && Number.isFinite(ios)) return normalizeDegrees(ios);
-  if (typeof sample.alpha === "number" && Number.isFinite(sample.alpha)) {
+  if (typeof ios === "number" && Number.isFinite(ios) && ios >= 0) return normalizeDegrees(ios);
+  if (sample.absolute && typeof sample.alpha === "number" && Number.isFinite(sample.alpha)) {
     return normalizeDegrees(360 - sample.alpha);
   }
   return null;

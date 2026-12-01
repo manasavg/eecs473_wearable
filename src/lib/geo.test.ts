@@ -5,7 +5,6 @@ import {
   cardinalLabel,
   guideCue,
   headingFromOrientation,
-  isOutOfRange,
   relativeBearing,
 } from "./geo.ts";
 
@@ -31,16 +30,6 @@ describe("bearing", () => {
     assert.equal(guideCue(0), "Straight ahead");
     assert.equal(guideCue(90), "Turn right");
     assert.equal(guideCue(270), "Turn left");
-  });
-});
-
-describe("range", () => {
-  it("is out only when the distance is known and past the limit", () => {
-    assert.equal(isOutOfRange(true, 41, 40), true);
-    assert.equal(isOutOfRange(true, 40, 40), false);
-    assert.equal(isOutOfRange(true, 12, 40), false);
-    assert.equal(isOutOfRange(false, 80, 40), false);
-    assert.equal(isOutOfRange(null, null, 40), false);
   });
 });
 

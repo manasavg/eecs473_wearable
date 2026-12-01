@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExcursionAppClient, type AppState } from "@/lib/ble/app-client";
+import type { RadioSetup } from "@/lib/meshtastic/setup";
 import { isNativeShell } from "@/lib/ble/create-transport";
 import { rememberedNativeBeaconName } from "@/lib/ble/native-transport";
 import type { BlePeer } from "@/lib/ble/transport";
@@ -15,6 +16,8 @@ export function useExcursion() {
   const [state, setState] = useState<AppState>(() => client.getState());
   const [rememberedName, setRememberedName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sendingCheckIns, setSendingCheckIns] = useState(false);
+  const [connectedPeer, setConnectedPeer] = useState<BlePeer | null>(null);
   const [peers, setPeers] = useState<BlePeer[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -53,6 +56,8 @@ export function useExcursion() {
     async (peer: BlePeer) => {
       setBusy(true);
       try {
+        if (client.getState().mode !== "idle") await client.disconnect();
+        setConnectedPeer(peer);
         await client.connectDevice("beacon", undefined, false, peer);
         setRememberedName(peer.name);
       } catch {
@@ -68,6 +73,7 @@ export function useExcursion() {
     async (remembered = false) => {
       setBusy(true);
       try {
+        setConnectedPeer(null);
         await client.connectDevice("beacon", undefined, remembered);
         if (isNativeShell()) setRememberedName(rememberedNativeBeaconName());
         else setRememberedName(await rememberedBeaconName());
@@ -85,33 +91,48 @@ export function useExcursion() {
   }, [client]);
 
   const checkIn = useCallback(
-    async (targetId: number) => {
+    async (targets: number[]) => {
+      setBusy(true);
+      setSendingCheckIns(true);
       try {
-        await client.sendCheckIn(targetId);
-      } catch {
-        // The client stores the message on state.error.
+        await client.sendGroupCheckIn(targets);
+      } finally {
+        setSendingCheckIns(false);
+        setBusy(false);
       }
     },
     [client],
   );
 
-  const setRange = useCallback(
-    async (meters: number) => {
-      client.setThreshold(meters);
-      try {
-        await client.writeThreshold();
-      } catch {
-        // The client stores the message on state.error.
-      }
-    },
-    [client],
-  );
+  const applySetup = useCallback(async (setup: RadioSetup) => {
+    setBusy(true);
+    try {
+      await client.applySetup(setup);
+    } finally {
+      setBusy(false);
+    }
+  }, [client]);
+
+  const requestPosition = useCallback(async (targetId: number) => {
+    setBusy(true);
+    try {
+      await client.requestPosition(targetId);
+    } finally {
+      setBusy(false);
+    }
+  }, [client]);
 
   return {
     state,
+    applySetup,
+    requestPosition,
+    sendReply: client.sendReply.bind(client),
     rememberedName,
     busy,
+    sendingCheckIns,
+    cancelQueuedCheckIns: () => client.cancelQueuedCheckIns(),
     peers,
+    connectedPeer,
     scanning,
     scanError,
     lookForDevices,
@@ -119,7 +140,6 @@ export function useExcursion() {
     connectBeacon,
     leave,
     checkIn,
-    setRange,
     dismissError: () => client.dismissError(),
   };
 }
