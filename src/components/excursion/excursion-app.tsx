@@ -45,6 +45,38 @@ function checkInLabel(checkIn: FollowerCheckIn, now: number) {
   }[checkIn.status];
 }
 
+/** "8 s ago", "3 min ago", "2 h ago". */
+function ago(at: number, now: number) {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  return `${Math.floor(minutes / 60)} h ago`;
+}
+
+/**
+ * The one-word status on a follower card. It only restates what the card already showed:
+ * the last reply, then the latest check-in (with the same timeout as checkInLabel).
+ */
+function cardBadge({ checkIn, response, node, now }: {
+  checkIn: FollowerCheckIn | undefined;
+  response: { status: "ok" | "help"; at: number } | undefined;
+  node: boolean;
+  now: number;
+}): { label: string; tone: "danger" | "okay" | "waiting" | "muted" } {
+  if (response?.status === "help") return { label: "Needs help", tone: "danger" };
+  if (checkIn) {
+    const timedOut = ["waiting", "received"].includes(checkIn.status) && now - checkIn.sentAt >= CHECK_IN_TIMEOUT_MS;
+    if (timedOut || checkIn.status === "noAnswer") return { label: "No reply", tone: "waiting" };
+    if (checkIn.status === "failed") return { label: "Not sent", tone: "waiting" };
+    if (checkIn.status === "ok") return { label: "OK", tone: "okay" };
+    if (checkIn.status === "help") return { label: "Needs help", tone: "danger" };
+    return { label: "Waiting", tone: "waiting" };
+  }
+  if (response?.status === "ok") return { label: "OK", tone: "okay" };
+  return { label: node ? "Not checked in" : "Not heard", tone: "muted" };
+}
+
 function readRadioIds(key: string): number[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
@@ -508,10 +540,32 @@ function Group({ app, nodeId, roster, silent = false }: {
           const arrow = bearing == null || compass.heading == null ? null : relativeBearing(bearing, compass.heading);
           const currentFix = node?.fix && fresh(node.positionAt, now);
           const beyond = distance != null && Boolean(limit) && distance > Number(limit);
+          const needsHelp = response?.status === "help";
+          const badge = cardBadge({ checkIn, response, node: Boolean(node), now });
           return (
-            <article key={id} className="follower">
-              <div>
+            <article key={id} className={`follower-card${needsHelp || beyond ? " alarm" : ""}`}>
+              {(needsHelp || beyond) && (
+                <p className="alarm-label" role="alert">
+                  {[needsHelp && "NEEDS HELP", beyond && "OUT OF BOUNDS"].filter(Boolean).join(" · ")}
+                </p>
+              )}
+              <div className="card-head">
                 <h3>{name}</h3>
+                <span className={`badge ${badge.tone}`}>{badge.label}</span>
+              </div>
+              <div className="card-main">
+                {arrow != null && <span className="compass-arrow" aria-hidden="true" style={{ transform: `rotate(${arrow}deg)` }}>↑</span>}
+                <div>
+                  <p className="card-distance">
+                    {distance != null
+                      ? `${Math.round(distance)} m${bearing != null ? ` · ${cardinalLabel(bearing)}` : ""}`
+                      : !node?.fix ? "No GPS fix" : !currentFix ? "Position too old" : "Distance unavailable"}
+                  </p>
+                  <p className="card-heard">{node?.heardAt != null ? `Heard ${ago(node.heardAt, now)}` : "Not heard yet"}</p>
+                </div>
+              </div>
+              <details className="card-details">
+                <summary>Details</summary>
                 <p>{radioDetails(id, node?.heardAt)}</p>
                 {!node?.fix && <p>Waiting for a GPS fix from this follower.</p>}
                 {node?.fix && node.lat != null && node.lon != null && (
@@ -519,28 +573,23 @@ function Group({ app, nodeId, roster, silent = false }: {
                     {node.positionAt != null && ` · ${new Date(node.positionAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
                   </p>
                 )}
-                <div className="follower-direction">
-                  {arrow != null && <span className="compass-arrow" aria-hidden="true" style={{ transform: `rotate(${arrow}deg)` }}>↑</span>}
-                  <div>
-                    <p>{distance == null ? "Distance unavailable" : `${Math.round(distance)} m away`}
-                      {bearing != null && ` · ${cardinalLabel(bearing)} (${Math.round(bearing) % 360}° true)`}
-                      {beyond && " · Out of bounds"}
-                    </p>
-                    {arrow != null && <p>{guideCue(arrow)}</p>}
-                    {distance != null && bearing == null && <p>Too close for a reliable direction.</p>}
-                  </div>
-                </div>
+                <p>{distance == null ? "Distance unavailable" : `${Math.round(distance)} m away`}
+                  {bearing != null && ` · ${cardinalLabel(bearing)} (${Math.round(bearing) % 360}° true)`}
+                  {beyond && " · Out of bounds"}
+                </p>
+                {arrow != null && <p>{guideCue(arrow)}</p>}
+                {distance != null && bearing == null && <p>Too close for a reliable direction.</p>}
                 {positionRequests[id] && !currentFix && <p role="status">{positionRequests[id]}</p>}
-                {checkIn && <p>{checkInLabel(checkIn, now)}{checkIn.reason && ` · ${checkIn.reason}`}</p>}
+                {checkIn && <p>Check-in · {checkInLabel(checkIn, now)}{checkIn.reason && ` · ${checkIn.reason}`}</p>}
                 {response && <p className={response.status === "help" ? "danger" : "okay"}>
                   Last reply · {response.status === "help" ? "Needs help" : "OK"} · {new Date(response.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
                 </p>}
-              </div>
-              <div className="actions">
-                <button disabled={!online || app.busy || !node} onClick={() => void app.checkIn([id])}>Check in</button>
-                <button className="secondary" disabled={!online || app.busy || !node}
-                  onClick={() => void requestFix(id)}>Request GPS fix</button>
-              </div>
+                <div className="actions">
+                  <button disabled={!online || app.busy || !node} onClick={() => void app.checkIn([id])}>Check in</button>
+                  <button className="secondary" disabled={!online || app.busy || !node}
+                    onClick={() => void requestFix(id)}>Request GPS fix</button>
+                </div>
+              </details>
             </article>
           );
         })}
