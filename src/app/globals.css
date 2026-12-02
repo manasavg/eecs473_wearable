@@ -2,9 +2,11 @@
 
 :root { color-scheme: dark; }
 body { margin: 0; background: #111a17; color: #f1f5ed; font-family: system-ui, sans-serif; }
-.console { max-width: 760px; margin: auto; padding: max(30px, env(safe-area-inset-top)) 20px max(32px, env(safe-area-inset-bottom)); }
-.masthead, .section-heading, .radio, .follower, .urgent { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.masthead { margin-bottom: 24px; }
+.console { max-width: 760px; margin: auto; padding: 0 20px max(32px, env(safe-area-inset-bottom)); }
+.topbar, .section-heading, .radio, .follower, .urgent { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.topbar { position: sticky; top: 0; z-index: 10; margin: 0 -20px 20px; padding: max(12px, env(safe-area-inset-top)) 20px 12px; background: #111a17; border-bottom: 1px solid #34463d; }
+.topbar h1 { font-size: 1.6rem; letter-spacing: -.03em; }
+.topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kicker { color: #afd99f; letter-spacing: .17em; font-size: .72rem; font-weight: 700; }
 h1 { font-size: clamp(2.5rem, 9vw, 4rem); letter-spacing: -.06em; font-weight: 750; line-height: 1.08; }
 h2 { font-size: 1.15rem; font-weight: 700; }

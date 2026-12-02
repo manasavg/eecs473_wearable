@@ -73,6 +73,10 @@ export function ExcursionApp() {
   });
   const [showOlder, setShowOlder] = useState(false);
   const [pendingLeader, setPendingLeader] = useState<number | null>(null);
+  // Settings is shown over the current screen. The screen underneath stays mounted, hidden,
+  // so its alerts, notifications and unsaved inputs keep running while Settings is open.
+  const [view, setView] = useState<"main" | "settings">("main");
+  const [settingsHost, setSettingsHost] = useState<HTMLDivElement | null>(null);
   const connectedId = online ? state.nodeId : null;
   const connectedName = state.radioSettings?.name || state.deviceName || undefined;
   const peersByNode = useRef(new Map<number, BlePeer>());
@@ -151,16 +155,31 @@ export function ExcursionApp() {
     if (names.has(name)) duplicateNames.add(name);
     names.add(name);
   }
+  const showingSettings = view === "settings" && state.nodeId != null;
   const leaderAvailable = group.leader != null && (group.leader === connectedId || peersByNode.current.has(group.leader));
   const appError = app.scanError || state.error;
 
   return (
     <main className="console">
-      <header className="masthead">
-        <div><p className="kicker">GROUP CHECK-INS</p><h1>Excursion</h1></div>
-        <span className="connection"><i data-online={online} />{online ? "Connected" : state.connection === "reconnecting" ? "Reconnecting" : state.connection === "scanning" ? "Connecting" : "Offline"}</span>
+      <header className="topbar">
+        <div>
+          <p className="kicker">EXCURSION</p>
+          <h1>{showingSettings ? "Settings" : activeScreen === "leader" ? "Leader" : activeScreen === "follower" ? "Follower" : "Connect"}</h1>
+        </div>
+        <div className="topbar-actions">
+          <span className="connection"><i data-online={online} />
+            {online ? "Connected" : state.connection === "reconnecting" ? "Reconnecting" : state.connection === "scanning" ? "Connecting" : "Offline"}
+            {online && connectedName ? ` · ${connectedName}` : ""}
+          </span>
+          {state.nodeId != null && (
+            <button className="secondary" onClick={() => setView(showingSettings ? "main" : "settings")}>
+              {showingSettings ? "Done" : "Settings"}
+            </button>
+          )}
+        </div>
       </header>
       {appError && <p className="warning" role="alert">{appError}</p>}
+      <div hidden={showingSettings}>
       {activeScreen === "setup" && (
         <section className="panel">
           <h2>Connect group</h2>
@@ -208,16 +227,15 @@ export function ExcursionApp() {
           {hidden.length > 0 && <button className="secondary" onClick={() => updateHidden([])}>Show hidden radios again</button>}
         </section>
       )}
-      <section className="panel radio">
+      {activeScreen === "setup" && <section className="panel radio">
         <div>
-          <h2>{activeScreen === "setup" ? "Connect a radio" : activeScreen === "leader" ? "Leader dashboard" : "Follower dashboard"}</h2>
+          <h2>Connect a radio</h2>
           <p>{connectedName ?? (state.connection === "scanning" ? "Confirm the Bluetooth PIN if prompted." : "Connect radios over Bluetooth one at a time.")}</p>
           {connectedId != null && <small className="peer-details">Radio ID {nodeName(connectedId)}</small>}
         </div>
         <div className="actions">
           {activeScreen === "setup" && connectedId != null && !group.radios.includes(connectedId) &&
             <button disabled={app.busy} onClick={() => addRadio(connectedId)}>Add connected radio</button>}
-          {activeScreen !== "setup" && <button className="secondary" disabled={app.busy} onClick={() => setScreen("setup")}>Edit group or change leader</button>}
           {state.mode !== "idle" && <button className="secondary" disabled={app.busy} onClick={() => { setScreen("setup"); void app.leave(); }}>Disconnect</button>}
           {state.mode === "idle" && <>
             <button disabled={app.busy || app.scanning} onClick={() => void (Capacitor.isNativePlatform() ? app.lookForDevices() : app.connectBeacon())}>
@@ -230,15 +248,33 @@ export function ExcursionApp() {
           <button key={peer.deviceId} className="secondary peer" disabled={app.busy}
             onClick={() => void app.connectPeer(peer)}>{peer.name} <span>Connect</span></button>
         ))}
-      </section>
+      </section>}
       {state.nodeId != null && (
-        <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId}>
+        <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId} settingsHost={settingsHost}>
           {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId} roster={group.radios.filter((id) => id !== group.leader)} />}
           {activeScreen === "follower" && <FollowerReply app={app} nodeId={state.nodeId} />}
           {activeScreen === "setup" && connectedId !== group.leader && <button className="secondary" disabled={app.busy}
             onClick={() => setScreen("follower")}>Open follower dashboard</button>}
         </RadioSetupPanel>
       )}
+      </div>
+      <div hidden={!showingSettings}>
+        <section className="panel radio">
+          <div>
+            <h2>Connection</h2>
+            <p>{connectedName ?? "No radio connected"}</p>
+            {connectedId != null && <small className="peer-details">Radio ID {nodeName(connectedId)}</small>}
+          </div>
+          <div className="actions">
+            {activeScreen !== "setup" && <button className="secondary" disabled={app.busy}
+              onClick={() => { setView("main"); setScreen("setup"); }}>Edit group or change leader</button>}
+            {state.mode !== "idle" && <button className="secondary" disabled={app.busy}
+              onClick={() => { setView("main"); setScreen("setup"); void app.leave(); }}>Disconnect</button>}
+          </div>
+        </section>
+        {/* The connected radio's settings are rendered here by RadioSetupPanel once it is set up. */}
+        <div ref={setSettingsHost} />
+      </div>
     </main>
   );
 }

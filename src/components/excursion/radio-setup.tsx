@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { matchesSetup, presetsForRegion, readConfiguredProfile, regions, validProfile, type MeshProfile, type RadioSetup } from "@/lib/meshtastic/setup";
 import type { useExcursion } from "./use-excursion";
 
@@ -17,10 +18,15 @@ function readProfile(): MeshProfile | null {
   }
 }
 
-export function RadioSetupPanel({ app, nodeId, children }: {
+export function RadioSetupPanel({ app, nodeId, children, settingsHost }: {
   app: ReturnType<typeof useExcursion>;
   nodeId: number;
   children: ReactNode;
+  /**
+   * Where the radio settings of a set-up radio are shown: the Settings screen. The panel itself
+   * stays mounted with the dashboard, so its state is kept while Settings is open.
+   */
+  settingsHost?: HTMLElement | null;
 }) {
   const settings = app.state.radioSettings;
   const [profile, setProfile] = useState(readProfile);
@@ -91,15 +97,8 @@ export function RadioSetupPanel({ app, nodeId, children }: {
     setShowSettings(!showSettings);
   }
 
-  return (
-    <>
-      {showDashboard && <section className="panel">
-        <div className="section-heading">
-          <h2>Radio {nodeId.toString(16).padStart(8, "0")}</h2>
-          <button className="secondary" aria-expanded={showSettings} onClick={toggleSettings}>Radio settings</button>
-        </div>
-      </section>}
-      {(!showDashboard || showSettings) && <section className="panel">
+  const formSection = (
+    <section className="panel">
         <h2>{showDashboard ? "Radio settings" : settings ? "Set up this radio" : "Reading radio settings…"}</h2>
         {!showDashboard && settings && <p>Apply the same group setup to each radio once, including followers. Reconnect after the radio restarts to verify its settings.</p>}
         {settings && <ul className="gps-settings">
@@ -133,7 +132,24 @@ export function RadioSetupPanel({ app, nodeId, children }: {
         </form>}
         {!showDashboard && settings && <button className="secondary" disabled={busy || app.busy} onClick={() => setSkipped(true)}>Continue without applying setup</button>}
         <p role="status">{notice || (settings && waitingForReadback && !configured ? "Radio settings differ from this phone’s group profile." : "")}</p>
-      </section>}
+      </section>
+  );
+  const settingsBlock = (
+    <>
+      <section className="panel">
+        <div className="section-heading">
+          <h2>Radio {nodeId.toString(16).padStart(8, "0")}</h2>
+          <button className="secondary" aria-expanded={showSettings} onClick={toggleSettings}>Radio settings</button>
+        </div>
+      </section>
+      {showSettings && formSection}
+    </>
+  );
+
+  return (
+    <>
+      {!showDashboard && formSection}
+      {showDashboard && (settingsHost ? createPortal(settingsBlock, settingsHost) : settingsBlock)}
       {showDashboard && children}
     </>
   );
