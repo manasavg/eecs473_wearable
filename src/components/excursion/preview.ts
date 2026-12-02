@@ -9,7 +9,38 @@ import type { useExcursion } from "./use-excursion";
 
 export const PREVIEW_ENABLED = false;
 
-export type PreviewScreen = "leader" | "follower" | "settings";
+export type PreviewScreen = "leader" | "follower" | "settings" | "setup";
+
+/** Sample nearby radios for the Set up radios section. Not real radios. */
+export const PREVIEW_PEERS = [
+  { deviceId: "sample-a688", name: "Meshtastic_a688" },
+  { deviceId: "sample-19e8", name: "Meshtastic_19e8" },
+  { deviceId: "sample-7c21", name: "Meshtastic_7c21" },
+];
+
+/** Sample group settings, so the section shows its rows. Never saved or sent. */
+export const PREVIEW_GROUP_PROFILE = {
+  channel: "Sample",
+  region: "US" as const,
+  preset: "LONG_TURBO" as const,
+  key: Array.from({ length: 32 }, (_, index) => index),
+};
+
+/**
+ * Stands in for setting up another radio: steps through the same stages with short pauses and
+ * reports success. Touches no radio and saves nothing.
+ */
+export async function previewSetUpRadio(
+  _peer: { deviceId: string },
+  _setup: unknown,
+  onStep: (step: "connecting" | "applying" | "restarting" | "checking") => void,
+): Promise<{ nodeId: number; confirmed: boolean }> {
+  for (const step of ["connecting", "applying", "restarting", "checking"] as const) {
+    onStep(step);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  return { nodeId: 0, confirmed: true };
+}
 
 /** Sample radio ids. Not real radios. */
 export const PREVIEW_LEADER = 0x0e0c0001;

@@ -8,6 +8,11 @@ import type { useExcursion } from "./use-excursion";
 const PROFILE_KEY = "excursion-private-mesh";
 export const LEADER_KEY = "excursion-primary-leader";
 
+/** The group's saved channel, key, region and preset, or null before the first radio is set up. */
+export function readGroupProfile(): MeshProfile | null {
+  return readProfile();
+}
+
 function readProfile(): MeshProfile | null {
   try {
     const saved = JSON.parse(localStorage.getItem(PROFILE_KEY) ?? "null") as MeshProfile | null;
@@ -27,6 +32,18 @@ function fingerprint(profile: MeshProfile): string {
 
 const statusKey = (nodeId: number) => `excursion-radio-status-${nodeId}`;
 export const SETUP_STATUS_EVENT = "excursion-setup-status";
+
+/** Save what a setup check found for a radio, as the setup panel does for the connected one. */
+export function recordSetupStatus(nodeId: number, ok: boolean, profile: MeshProfile | null): void {
+  try {
+    const record = JSON.stringify({ ok, fingerprint: ok && profile ? fingerprint(profile) : null });
+    if (localStorage.getItem(statusKey(nodeId)) === record) return;
+    localStorage.setItem(statusKey(nodeId), record);
+    window.dispatchEvent(new Event(SETUP_STATUS_EVENT));
+  } catch {
+    /* storage unavailable: the checklist just shows the radio as not checked */
+  }
+}
 
 /**
  * What this phone last saw of a radio's setup: "ok" (matched the group), "stale" (matched older

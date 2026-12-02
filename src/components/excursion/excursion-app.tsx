@@ -9,12 +9,16 @@ import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBeari
 import { FollowerReply, LEADER_KEY, RadioSetupPanel, SETUP_STATUS_EVENT, radioSetupStatus } from "./radio-setup";
 import { useRadioCompass } from "./use-radio-compass";
 import { ThemeSetting } from "./theme-setting";
+import { SetUpRadios } from "./set-up-radios";
 import { useExcursion } from "./use-excursion";
 import {
   PREVIEW_DISTANCE_LIMIT,
   PREVIEW_ENABLED,
   PREVIEW_FOLLOWERS,
+  PREVIEW_GROUP_PROFILE,
   PREVIEW_LEADER,
+  PREVIEW_PEERS,
+  previewSetUpRadio,
   previewApp,
   type PreviewScreen,
 } from "./preview";
@@ -228,7 +232,7 @@ export function ExcursionApp() {
         <div>
           <p className="kicker">EXCURSION</p>
           <h1>{showingPreview
-            ? { leader: "Leader", follower: "Follower", settings: "Settings" }[showingPreview.screen]
+            ? { leader: "Leader", follower: "Follower", settings: "Settings", setup: "Connect" }[showingPreview.screen]
             : showingSettings ? "Settings" : activeScreen === "leader" ? "Leader" : activeScreen === "follower" ? "Follower" : "Connect"}</h1>
         </div>
         <div className="topbar-actions">
@@ -252,10 +256,10 @@ export function ExcursionApp() {
         <div className="preview-bar" role="status">
           <p><strong>Preview with sample data.</strong> Nothing is sent to a radio.</p>
           <div className="actions">
-            {(["leader", "follower", "settings"] as const).map((screen) => (
+            {(["leader", "follower", "settings", "setup"] as const).map((screen) => (
               <button key={screen} className={showingPreview.screen === screen ? "" : "secondary"}
                 aria-pressed={showingPreview.screen === screen} onClick={() => openPreview(screen)}>
-                {{ leader: "Leader", follower: "Follower", settings: "Settings" }[screen]}
+                {{ leader: "Leader", follower: "Follower", settings: "Settings", setup: "Set up" }[screen]}
               </button>
             ))}
           </div>
@@ -336,6 +340,10 @@ export function ExcursionApp() {
             onClick={() => void app.connectPeer(peer)}>{peer.name} <span>Connect</span></button>
         ))}
       </section>}
+      {activeScreen === "setup" && Capacitor.isNativePlatform() && (
+        <SetUpRadios peers={app.peers} scanning={app.scanning} connectedPeerId={app.connectedPeer?.deviceId ?? null}
+          onScan={() => void app.lookForDevices()} onAdded={addRadio} />
+      )}
       {state.nodeId != null && (
         <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId} settingsHost={settingsHost}>
           {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId}
@@ -448,6 +456,11 @@ function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
   );
   if (screen === "leader") return <>{leader}<div hidden ref={setGroupSettings} /></>;
   if (screen === "follower") return <FollowerReply app={app} nodeId={PREVIEW_FOLLOWERS[0]} />;
+  if (screen === "setup") {
+    // Sample nearby radios with a simulated setup: nothing is connected, sent or saved.
+    return <SetUpRadios peers={PREVIEW_PEERS} scanning={false} connectedPeerId={null} onScan={() => undefined}
+      onAdded={() => undefined} setUpRadio={previewSetUpRadio as never} groupProfile={PREVIEW_GROUP_PROFILE} />;
+  }
   return (
     <>
       <div hidden>{leader}</div>
