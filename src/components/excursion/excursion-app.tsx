@@ -8,6 +8,7 @@ import type { BlePeer } from "@/lib/ble/transport";
 import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBearing } from "@/lib/geo";
 import { FollowerReply, LEADER_KEY, RadioSetupPanel, SETUP_STATUS_EVENT, radioSetupStatus } from "./radio-setup";
 import { useRadioCompass } from "./use-radio-compass";
+import { ThemeSetting } from "./theme-setting";
 import { useExcursion } from "./use-excursion";
 import {
   PREVIEW_DISTANCE_LIMIT,
@@ -207,7 +208,7 @@ export function ExcursionApp() {
     names.add(name);
   }
   const showingPreview = PREVIEW_ENABLED && preview != null && state.mode === "idle" ? preview : null;
-  const showingSettings = !showingPreview && view === "settings" && state.nodeId != null;
+  const showingSettings = !showingPreview && view === "settings";
 
   function openPreview(screen: PreviewScreen) {
     try {
@@ -235,12 +236,12 @@ export function ExcursionApp() {
             {online ? "Connected" : state.connection === "reconnecting" ? "Reconnecting" : state.connection === "scanning" ? "Connecting" : "Offline"}
             {online && connectedName ? ` · ${connectedName}` : ""}
           </span>
-          {state.nodeId != null && (
+          {!showingPreview && (
             <button className="secondary" onClick={() => setView(showingSettings ? "main" : "settings")}>
               {showingSettings ? "Done" : "Settings"}
             </button>
           )}
-          {PREVIEW_ENABLED && state.mode === "idle" && (
+          {PREVIEW_ENABLED && state.mode === "idle" && !showingSettings && (
             <button className="secondary" onClick={() => (showingPreview ? setPreview(null) : openPreview("leader"))}>
               {showingPreview ? "Exit preview" : "Preview"}
             </button>
@@ -359,6 +360,7 @@ export function ExcursionApp() {
               onClick={() => { setView("main"); setScreen("setup"); void app.leave(); }}>Disconnect</button>}
           </div>
         </section>
+        <ThemeSetting />
         {/* The leader dashboard's distance, compass and alert settings are rendered here by Group. */}
         <div ref={setGroupSettingsHost} />
         {/* The connected radio's settings are rendered here by RadioSetupPanel once it is set up. */}
@@ -460,6 +462,7 @@ function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
           <button className="secondary" disabled>Disconnect</button>
         </div>
       </section>
+      <ThemeSetting />
       <div ref={setGroupSettings} />
       <RadioSetupPanel app={app} nodeId={PREVIEW_LEADER}>{null}</RadioSetupPanel>
     </>

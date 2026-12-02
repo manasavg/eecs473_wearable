@@ -13,10 +13,15 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#111a17",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f3f6f1" },
+    { media: "(prefers-color-scheme: dark)", color: "#111a17" },
+  ],
   width: "device-width",
   initialScale: 1,
 };
+
+const THEME_SCRIPT = `try{var t=localStorage.getItem("excursion-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
 
 export default function RootLayout({
   children,
@@ -25,6 +30,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        {/* Apply a theme chosen in Settings before the first paint, so the app never flashes the
+            other theme. With none chosen, the stylesheet follows the phone. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body suppressHydrationWarning>{children}</body>
     </html>
   );
