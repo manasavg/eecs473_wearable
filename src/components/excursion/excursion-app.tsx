@@ -2,6 +2,7 @@
 
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { CHECK_IN_TIMEOUT_MS, type FollowerCheckIn } from "@/lib/ble/app-client";
 import type { BlePeer } from "@/lib/ble/transport";
 import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBearing } from "@/lib/geo";
@@ -117,6 +118,7 @@ export function ExcursionApp() {
   // so its alerts, notifications and unsaved inputs keep running while Settings is open.
   const [view, setView] = useState<"main" | "settings">("main");
   const [settingsHost, setSettingsHost] = useState<HTMLDivElement | null>(null);
+  const [groupSettingsHost, setGroupSettingsHost] = useState<HTMLDivElement | null>(null);
   // Preview: sample screens while no radio is connected. See preview.ts.
   const [preview, setPreview] = useState<{ screen: PreviewScreen; at: number } | null>(null);
   const connectedId = online ? state.nodeId : null;
@@ -326,7 +328,8 @@ export function ExcursionApp() {
       </section>}
       {state.nodeId != null && (
         <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId} settingsHost={settingsHost}>
-          {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId} roster={group.radios.filter((id) => id !== group.leader)} />}
+          {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId}
+            roster={group.radios.filter((id) => id !== group.leader)} settingsHost={groupSettingsHost} />}
           {activeScreen === "follower" && <FollowerReply app={app} nodeId={state.nodeId} />}
           {activeScreen === "setup" && connectedId !== group.leader && <button className="secondary" disabled={app.busy}
             onClick={() => setScreen("follower")}>Open follower dashboard</button>}
@@ -347,6 +350,8 @@ export function ExcursionApp() {
               onClick={() => { setView("main"); setScreen("setup"); void app.leave(); }}>Disconnect</button>}
           </div>
         </section>
+        {/* The leader dashboard's distance, compass and alert settings are rendered here by Group. */}
+        <div ref={setGroupSettingsHost} />
         {/* The connected radio's settings are rendered here by RadioSetupPanel once it is set up. */}
         <div ref={setSettingsHost} />
       </div>
@@ -356,11 +361,19 @@ export function ExcursionApp() {
 
 /** The sample leader, follower and settings screens. Their buttons only act on sample data. */
 function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
+  // As in the real app, the sample dashboard's distance, compass and alert settings show only
+  // under Settings: the dashboard renders them into this element.
+  const [groupSettings, setGroupSettings] = useState<HTMLDivElement | null>(null);
   const app = previewApp(screen, at);
-  if (screen === "leader") return <Group app={app} nodeId={PREVIEW_LEADER} roster={PREVIEW_FOLLOWERS} silent />;
+  const leader = (
+    <Group app={screen === "settings" ? previewApp("leader", at) : app} nodeId={PREVIEW_LEADER}
+      roster={PREVIEW_FOLLOWERS} silent settingsHost={groupSettings} />
+  );
+  if (screen === "leader") return <>{leader}<div hidden ref={setGroupSettings} /></>;
   if (screen === "follower") return <FollowerReply app={app} nodeId={PREVIEW_FOLLOWERS[0]} />;
   return (
     <>
+      <div hidden>{leader}</div>
       <section className="panel radio">
         <div>
           <h2>Connection</h2>
@@ -372,17 +385,20 @@ function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
           <button className="secondary" disabled>Disconnect</button>
         </div>
       </section>
+      <div ref={setGroupSettings} />
       <RadioSetupPanel app={app} nodeId={PREVIEW_LEADER}>{null}</RadioSetupPanel>
     </>
   );
 }
 
-function Group({ app, nodeId, roster, silent = false }: {
+function Group({ app, nodeId, roster, silent = false, settingsHost }: {
   app: ReturnType<typeof useExcursion>;
   nodeId: number;
   roster: number[];
   /** Preview: never send phone notifications. */
   silent?: boolean;
+  /** Where the distance limit, compass and phone alert settings are shown: the Settings screen. */
+  settingsHost?: HTMLElement | null;
 }) {
   const { state } = app;
   const storage = `excursion-leader-${nodeId}`;
@@ -471,6 +487,58 @@ function Group({ app, nodeId, roster, silent = false }: {
     }
   }
 
+  // Shown on the Settings screen. Rendered from here so the distance limit, compass and alert
+  // logic above keep running while the dashboard is in view.
+  const settingsBlock = (
+    <>
+      <section className="panel">
+        <h2>Distance alert</h2>
+        <form className="actions distance-form" onSubmit={(event) => {
+          event.preventDefault();
+          localStorage.setItem(`${storage}-distance`, draft);
+          setLimit(draft);
+        }}>
+          <label htmlFor="distance">Maximum distance (m)</label>
+          <input type="number" id="distance" min="1" max="100000" step="1" placeholder="Off" value={draft}
+            onChange={(event) => setDraft(event.target.value)} />
+          <button type="submit" className="secondary">Save</button>
+        </form>
+        <p>{limit ? `Alert beyond ${limit} m. Positions expire after 3 minutes.` : "Distance alerts are off."}</p>
+      </section>
+      {compass.supported && (
+        <section className="panel">
+          <div className="section-heading">
+            <h2>Compass</h2>
+            <button className="secondary" onClick={compass.toggle} disabled={!online}>
+              {compass.enabled ? "Turn off compass" : "Enable iPhone compass"}
+            </button>
+          </div>
+          <p>With the compass on, each follower card shows an arrow toward that follower.</p>
+          {compass.status && <p role="status">{compass.status}</p>}
+        </section>
+      )}
+      <section className="panel">
+        <h2>Phone alerts</h2>
+        <p>Keep Excursion open and connected to receive Help and distance alerts.</p>
+        {Capacitor.isNativePlatform() &&
+          <button className="secondary" onClick={() => void enableAlerts()}>Enable phone alerts</button>}
+        {notificationStatus && <p role="status">{notificationStatus}</p>}
+      </section>
+    </>
+  );
+
+  const tally = new Map<string, number>();
+  for (const { id, node, distance } of rows) {
+    const label = cardBadge({ checkIn: state.checkIns[id], response: state.responses[id], node: Boolean(node), now }).label;
+    tally.set(label, (tally.get(label) ?? 0) + 1);
+    if (distance != null && Boolean(limit) && distance > Number(limit)) tally.set("out of bounds", (tally.get("out of bounds") ?? 0) + 1);
+  }
+  const summaryLine = rows.length === 0 ? "No followers selected"
+    : ["OK", "Needs help", "Waiting", "No reply", "Not sent", "out of bounds", "Not checked in", "Not heard"]
+      .filter((label) => tally.get(label))
+      .map((label) => `${tally.get(label)} ${label === "OK" ? label : label.toLowerCase()}`)
+      .join(" · ");
+
   return (
     <>
       {rows.map(({ id, name }) => {
@@ -499,33 +567,11 @@ function Group({ app, nodeId, roster, silent = false }: {
         </div>
       ))}
       <section className="panel">
-        <div className="section-heading">
-          <h2>GPS and distance</h2>
-          {compass.supported && <button className="secondary" onClick={compass.toggle} disabled={!online}>
-            {compass.enabled ? "Turn off compass" : "Enable iPhone compass"}
-          </button>}
-        </div>
-        <p>{leaderFresh ? "Leader GPS fix is current." : state.gpsFix ? "Leader GPS fix is stale or has no timestamp." : "Waiting for a GPS fix from the leader radio."}</p>
-        {state.gpsFix && state.gpsLat != null && state.gpsLon != null && (
-          <p className="gps-coordinates">{state.gpsLat.toFixed(5)}, {state.gpsLon.toFixed(5)}</p>
-        )}
-        {compass.status && <p role="status">{compass.status}</p>}
-        {compass.heading != null && <p>Hold the phone flat. Each arrow points relative to the top of the phone.</p>}
-        <form className="actions distance-form" onSubmit={(event) => {
-          event.preventDefault();
-          localStorage.setItem(`${storage}-distance`, draft);
-          setLimit(draft);
-        }}>
-          <label htmlFor="distance">Maximum distance (m)</label>
-          <input type="number" id="distance" min="1" max="100000" step="1" placeholder="Off" value={draft}
-            onChange={(event) => setDraft(event.target.value)} />
-          <button type="submit" className="secondary">Save</button>
-        </form>
-        <p>{limit ? `Alert beyond ${limit} m. Positions expire after 3 minutes.` : "Distance alerts are off."}</p>
-      </section>
-      <section className="panel">
-        <div className="section-heading">
-          <h2>Followers <span>· {roster.length} selected</span></h2>
+        <div className="group-summary">
+          <div>
+            <h2>Followers <span>· {roster.length} selected</span></h2>
+            <p className="summary-line">{summaryLine}</p>
+          </div>
           <div className="actions">
             <button disabled={!online || app.busy || availableIds.length === 0}
               onClick={() => void app.checkIn(availableIds)}>Check in with group</button>
@@ -595,13 +641,17 @@ function Group({ app, nodeId, roster, silent = false }: {
           );
         })}
       </section>
-      <section className="panel">
-        <h2>Phone alerts</h2>
-        <p>Keep Excursion open and connected to receive Help and distance alerts.</p>
-        {Capacitor.isNativePlatform() &&
-          <button className="secondary" onClick={() => void enableAlerts()}>Enable phone alerts</button>}
-        {notificationStatus && <p role="status">{notificationStatus}</p>}
+      <section className="panel leader-gps">
+        <p>
+          <strong>Your radio GPS</strong> · {leaderFresh ? "current" : state.gpsFix ? "stale or no timestamp" : "waiting for a fix"}
+          {state.gpsFix && state.gpsLat != null && state.gpsLon != null &&
+            <span className="gps-coordinates"> · {state.gpsLat.toFixed(5)}, {state.gpsLon.toFixed(5)}</span>}
+        </p>
+        <p>{limit ? `Distance alert beyond ${limit} m.` : "Distance alerts are off."}
+          {compass.supported && (compass.enabled ? " Compass on." : " Compass off.")} Change these in Settings.</p>
+        {compass.heading != null && <p>Hold the phone flat. Each arrow points relative to the top of the phone.</p>}
       </section>
+      {settingsHost ? createPortal(settingsBlock, settingsHost) : settingsBlock}
     </>
   );
 }

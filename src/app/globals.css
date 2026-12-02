@@ -67,3 +67,6 @@ input.leader-choice { width: auto; min-height: 0; margin-right: 4px; accent-colo
 .card-details p { margin: 4px 0; font-size: .88rem; color: #bccbbf; }
 .card-details .actions { margin-top: 8px; }
 .card-check-in { margin-left: auto; flex: 0 0 auto; }
+.group-summary { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.summary-line, .panel .summary-line { margin: 4px 0 0; color: #f1f5ed; font-weight: 600; }
+.leader-gps p { font-size: .88rem; }
