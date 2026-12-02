@@ -8,6 +8,14 @@ import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBeari
 import { FollowerReply, LEADER_KEY, RadioSetupPanel } from "./radio-setup";
 import { useRadioCompass } from "./use-radio-compass";
 import { useExcursion } from "./use-excursion";
+import {
+  PREVIEW_DISTANCE_LIMIT,
+  PREVIEW_ENABLED,
+  PREVIEW_FOLLOWERS,
+  PREVIEW_LEADER,
+  previewApp,
+  type PreviewScreen,
+} from "./preview";
 
 const alerts = registerPlugin<{
   enable(): Promise<{ granted: boolean }>;
@@ -77,6 +85,8 @@ export function ExcursionApp() {
   // so its alerts, notifications and unsaved inputs keep running while Settings is open.
   const [view, setView] = useState<"main" | "settings">("main");
   const [settingsHost, setSettingsHost] = useState<HTMLDivElement | null>(null);
+  // Preview: sample screens while no radio is connected. See preview.ts.
+  const [preview, setPreview] = useState<{ screen: PreviewScreen; at: number } | null>(null);
   const connectedId = online ? state.nodeId : null;
   const connectedName = state.radioSettings?.name || state.deviceName || undefined;
   const peersByNode = useRef(new Map<number, BlePeer>());
@@ -155,7 +165,18 @@ export function ExcursionApp() {
     if (names.has(name)) duplicateNames.add(name);
     names.add(name);
   }
-  const showingSettings = view === "settings" && state.nodeId != null;
+  const showingPreview = PREVIEW_ENABLED && preview != null && state.mode === "idle" ? preview : null;
+  const showingSettings = !showingPreview && view === "settings" && state.nodeId != null;
+
+  function openPreview(screen: PreviewScreen) {
+    try {
+      // The sample leader's own distance limit key, so one sample follower is out of bounds.
+      localStorage.setItem(`excursion-leader-${PREVIEW_LEADER}-distance`, PREVIEW_DISTANCE_LIMIT);
+    } catch {
+      /* storage unavailable: the sample just shows no limit */
+    }
+    setPreview({ screen, at: Date.now() });
+  }
   const leaderAvailable = group.leader != null && (group.leader === connectedId || peersByNode.current.has(group.leader));
   const appError = app.scanError || state.error;
 
@@ -164,7 +185,9 @@ export function ExcursionApp() {
       <header className="topbar">
         <div>
           <p className="kicker">EXCURSION</p>
-          <h1>{showingSettings ? "Settings" : activeScreen === "leader" ? "Leader" : activeScreen === "follower" ? "Follower" : "Connect"}</h1>
+          <h1>{showingPreview
+            ? { leader: "Leader", follower: "Follower", settings: "Settings" }[showingPreview.screen]
+            : showingSettings ? "Settings" : activeScreen === "leader" ? "Leader" : activeScreen === "follower" ? "Follower" : "Connect"}</h1>
         </div>
         <div className="topbar-actions">
           <span className="connection"><i data-online={online} />
@@ -176,10 +199,30 @@ export function ExcursionApp() {
               {showingSettings ? "Done" : "Settings"}
             </button>
           )}
+          {PREVIEW_ENABLED && state.mode === "idle" && (
+            <button className="secondary" onClick={() => (showingPreview ? setPreview(null) : openPreview("leader"))}>
+              {showingPreview ? "Exit preview" : "Preview"}
+            </button>
+          )}
         </div>
       </header>
+      {showingPreview && (
+        <div className="preview-bar" role="status">
+          <p><strong>Preview with sample data.</strong> Nothing is sent to a radio.</p>
+          <div className="actions">
+            {(["leader", "follower", "settings"] as const).map((screen) => (
+              <button key={screen} className={showingPreview.screen === screen ? "" : "secondary"}
+                aria-pressed={showingPreview.screen === screen} onClick={() => openPreview(screen)}>
+                {{ leader: "Leader", follower: "Follower", settings: "Settings" }[screen]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {showingPreview && <PreviewScreens key={`${showingPreview.screen}-${showingPreview.at}`}
+        screen={showingPreview.screen} at={showingPreview.at} />}
       {appError && <p className="warning" role="alert">{appError}</p>}
-      <div hidden={showingSettings}>
+      <div hidden={showingSettings || Boolean(showingPreview)}>
       {activeScreen === "setup" && (
         <section className="panel">
           <h2>Connect group</h2>
@@ -258,7 +301,7 @@ export function ExcursionApp() {
         </RadioSetupPanel>
       )}
       </div>
-      <div hidden={!showingSettings}>
+      <div hidden={!showingSettings || Boolean(showingPreview)}>
         <section className="panel radio">
           <div>
             <h2>Connection</h2>
@@ -279,7 +322,36 @@ export function ExcursionApp() {
   );
 }
 
-function Group({ app, nodeId, roster }: { app: ReturnType<typeof useExcursion>; nodeId: number; roster: number[] }) {
+/** The sample leader, follower and settings screens. Their buttons only act on sample data. */
+function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
+  const app = previewApp(screen, at);
+  if (screen === "leader") return <Group app={app} nodeId={PREVIEW_LEADER} roster={PREVIEW_FOLLOWERS} silent />;
+  if (screen === "follower") return <FollowerReply app={app} nodeId={PREVIEW_FOLLOWERS[0]} />;
+  return (
+    <>
+      <section className="panel radio">
+        <div>
+          <h2>Connection</h2>
+          <p>{app.state.deviceName}</p>
+          <small className="peer-details">Radio ID {nodeName(PREVIEW_LEADER)}</small>
+        </div>
+        <div className="actions">
+          <button className="secondary" disabled>Edit group or change leader</button>
+          <button className="secondary" disabled>Disconnect</button>
+        </div>
+      </section>
+      <RadioSetupPanel app={app} nodeId={PREVIEW_LEADER}>{null}</RadioSetupPanel>
+    </>
+  );
+}
+
+function Group({ app, nodeId, roster, silent = false }: {
+  app: ReturnType<typeof useExcursion>;
+  nodeId: number;
+  roster: number[];
+  /** Preview: never send phone notifications. */
+  silent?: boolean;
+}) {
   const { state } = app;
   const storage = `excursion-leader-${nodeId}`;
   const [limit, setLimit] = useState(() => localStorage.getItem(`${storage}-distance`) ?? "");
@@ -341,12 +413,12 @@ function Group({ app, nodeId, roster }: { app: ReturnType<typeof useExcursion>; 
       }
     }
     if (Object.keys(incoming).length > 0) setUrgent((previous) => ({ ...previous, ...incoming }));
-    if (Capacitor.isNativePlatform()) {
+    if (Capacitor.isNativePlatform() && !silent) {
       for (const body of [...notify, ...Object.values(incoming)]) {
         void alerts.notify({ title: "Excursion alert", body }).catch((error: Error) => setNotificationStatus(error.message));
       }
     }
-  }, [limit, online, rows, state.helpCount, state.responses]);
+  }, [limit, online, rows, silent, state.helpCount, state.responses]);
 
   async function requestFix(id: number) {
     let status = "GPS request sent. Waiting for a position report.";

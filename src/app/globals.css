@@ -48,3 +48,5 @@ select { color: inherit; background: #111a17; border: 1px solid #607667; border-
 fieldset { border: 0; padding: 0; margin: 12px 0; }
 legend { font-weight: 700; }
 input.leader-choice { width: auto; min-height: 0; margin-right: 4px; accent-color: #c1edb4; }
+.preview-bar { margin-bottom: 14px; padding: 12px 16px; border: 1px dashed #eac285; border-radius: 12px; color: #f5dfb8; }
+.preview-bar p { margin: 0 0 8px; }
