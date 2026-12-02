@@ -76,6 +76,7 @@ const sampleRadio: RadioSettings = {
   precision: 0,
   frequencySlot: 0,
   usesPreset: true,
+  hopLimit: 3,
 };
 
 const nothing = async () => undefined;

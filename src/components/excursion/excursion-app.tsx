@@ -523,6 +523,7 @@ function Group({ app, nodeId, roster, silent = false, settingsHost }: {
     if (!online) return;
     const incoming: Record<string, string> = {};
     const notify: string[] = [];
+    const backInBounds: string[] = [];
     for (const { id, distance, name } of rows) {
       const helpCount = state.helpCount[id] ?? 0;
       if (helpCount > (notifiedHelp.current.get(id) ?? 0)) {
@@ -533,12 +534,23 @@ function Group({ app, nodeId, roster, silent = false, settingsHost }: {
       }
       if (!limit || (distance != null && distance <= Number(limit))) {
         outside.current.delete(id);
+        // Back within the limit (or alerts turned off): its out-of-bounds notice no longer applies.
+        // An unknown distance keeps the notice, since the follower is not confirmed back.
+        backInBounds.push(`distance-${id}`);
       } else if (distance != null && !outside.current.has(id)) {
         outside.current.add(id);
         incoming[`distance-${id}`] = `${name} is out of bounds (${Math.round(distance)} m away).`;
       }
     }
     if (Object.keys(incoming).length > 0) setUrgent((previous) => ({ ...previous, ...incoming }));
+    if (backInBounds.length > 0) {
+      setUrgent((previous) => {
+        if (!backInBounds.some((key) => key in previous)) return previous;
+        const next = { ...previous };
+        for (const key of backInBounds) delete next[key];
+        return next;
+      });
+    }
     if (Capacitor.isNativePlatform() && !silent) {
       for (const body of [...notify, ...Object.values(incoming)]) {
         void alerts.notify({ title: "Excursion alert", body }).catch((error: Error) => setNotificationStatus(error.message));

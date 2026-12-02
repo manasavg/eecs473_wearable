@@ -5,7 +5,7 @@ import { MESH_BROADCAST_ID } from "../ble/constants";
 import type { BleEvent } from "../ble/transport";
 
 import {
-  GPS_BROADCAST_SECONDS, GPS_UPDATE_SECONDS, SMART_DISTANCE_METERS, SMART_INTERVAL_SECONDS,
+  GPS_BROADCAST_SECONDS, GPS_UPDATE_SECONDS, HOP_LIMIT, SMART_DISTANCE_METERS, SMART_INTERVAL_SECONDS,
   validateSetup, type RadioSetup,
 } from "./setup";
 
@@ -231,7 +231,7 @@ export class MeshLink {
       case: "lora",
       value: {
         ...this.lora, region, modemPreset, usePreset: true, txEnabled: true,
-        channelNum: 0, overrideFrequency: 0, frequencyOffset: 0,
+        channelNum: 0, overrideFrequency: 0, frequencyOffset: 0, hopLimit: HOP_LIMIT,
       },
     } });
     const position = create(Protobuf.Config.ConfigSchema, { payloadVariant: {
@@ -325,6 +325,7 @@ export class MeshLink {
       precision: primary?.moduleSettings?.positionPrecision ?? 0,
       frequencySlot: this.lora.channelNum,
       usesPreset: this.lora.usePreset,
+      hopLimit: this.lora.hopLimit,
     } });
   }
 

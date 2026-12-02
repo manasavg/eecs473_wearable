@@ -519,6 +519,8 @@ it("provisions the private mesh using local admin writes before committing", asy
   assert.ok(lora.case === "setConfig" && lora.value.payloadVariant.case === "lora");
   assert.equal(lora.value.payloadVariant.value.region, Config.Config_LoRaConfig_RegionCode.US);
   assert.equal(lora.value.payloadVariant.value.modemPreset, Config.Config_LoRaConfig_ModemPreset.LONG_TURBO);
+  // One relay at most, written to every radio by group setup.
+  assert.equal(lora.value.payloadVariant.value.hopLimit, 1);
 });
 
 it("requests a fresh follower position without transmitting phone coordinates", async () => {

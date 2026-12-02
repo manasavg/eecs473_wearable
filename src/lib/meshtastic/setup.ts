@@ -47,6 +47,11 @@ export function validateSetup(setup: RadioSetup): void {
 
 export const GPS_UPDATE_SECONDS = 30;
 export const GPS_BROADCAST_SECONDS = 120;
+/**
+ * How many times another radio may relay a message on its way. Each radio uses its own setting
+ * for what it sends, so every radio needs group setup applied for this to take effect.
+ */
+export const HOP_LIMIT = 1;
 export const SMART_DISTANCE_METERS = 20;
 export const SMART_INTERVAL_SECONDS = 30;
 
@@ -65,6 +70,7 @@ export interface RadioSettings {
   precision: number;
   frequencySlot: number;
   usesPreset: boolean;
+  hopLimit: number;
 }
 
 export function matchesSetup(settings: RadioSettings, setup: RadioSetup): boolean {
@@ -77,7 +83,7 @@ export function matchesSetup(settings: RadioSettings, setup: RadioSetup): boolea
     settings.positionInterval === GPS_BROADCAST_SECONDS && settings.precision === 32 &&
     settings.gpsMode === Config.Config_PositionConfig_GpsMode.ENABLED && !settings.fixedPosition &&
     settings.gpsUpdateInterval === GPS_UPDATE_SECONDS && settings.smartPosition &&
-    settings.usesPreset && settings.frequencySlot === 0;
+    settings.usesPreset && settings.frequencySlot === 0 && settings.hopLimit === HOP_LIMIT;
 }
 
 export function readConfiguredProfile(settings: RadioSettings): MeshProfile | null {
