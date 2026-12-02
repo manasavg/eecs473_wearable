@@ -563,6 +563,8 @@ function Group({ app, nodeId, roster, silent = false }: {
                   </p>
                   <p className="card-heard">{node?.heardAt != null ? `Heard ${ago(node.heardAt, now)}` : "Not heard yet"}</p>
                 </div>
+                <button className="card-check-in" disabled={!online || app.busy || !node}
+                  onClick={() => void app.checkIn([id])}>Check in</button>
               </div>
               <details className="card-details">
                 <summary>Details</summary>
@@ -585,7 +587,6 @@ function Group({ app, nodeId, roster, silent = false }: {
                   Last reply · {response.status === "help" ? "Needs help" : "OK"} · {new Date(response.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
                 </p>}
                 <div className="actions">
-                  <button disabled={!online || app.busy || !node} onClick={() => void app.checkIn([id])}>Check in</button>
                   <button className="secondary" disabled={!online || app.busy || !node}
                     onClick={() => void requestFix(id)}>Request GPS fix</button>
                 </div>

@@ -52,7 +52,7 @@ input.leader-choice { width: auto; min-height: 0; margin-right: 4px; accent-colo
 .preview-bar p { margin: 0 0 8px; }
 .follower-card { margin-top: 10px; padding: 14px; border: 1px solid #34463d; border-radius: 14px; background: #16211c; }
 .follower-card.alarm { border: 2px solid #e0705f; background: #3a1f1a; }
-.alarm-label { margin: 0 0 6px; color: #ffbdb4; font-weight: 800; letter-spacing: .06em; font-size: .8rem; }
+.alarm-label, .panel .alarm-label { margin: 0 0 6px; color: #ffbdb4; font-weight: 800; letter-spacing: .06em; font-size: .8rem; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .card-head h3 { font-size: 1.15rem; }
 .badge { padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 700; white-space: nowrap; }
@@ -66,3 +66,4 @@ input.leader-choice { width: auto; min-height: 0; margin-right: 4px; accent-colo
 .card-details { margin-top: 8px; }
 .card-details p { margin: 4px 0; font-size: .88rem; color: #bccbbf; }
 .card-details .actions { margin-top: 8px; }
+.card-check-in { margin-left: auto; flex: 0 0 auto; }
