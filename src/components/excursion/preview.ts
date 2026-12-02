@@ -7,7 +7,7 @@ import { createInitialState, type AppState } from "@/lib/ble/app-client";
 import type { RadioSettings } from "@/lib/meshtastic/setup";
 import type { useExcursion } from "./use-excursion";
 
-export const PREVIEW_ENABLED = true;
+export const PREVIEW_ENABLED = false;
 
 export type PreviewScreen = "leader" | "follower" | "settings";
 
