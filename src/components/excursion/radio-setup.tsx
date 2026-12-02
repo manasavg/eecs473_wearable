@@ -18,6 +18,33 @@ function readProfile(): MeshProfile | null {
   }
 }
 
+/** Group settings as one string, so a radio set up with older settings shows as needing setup again. */
+function fingerprint(profile: MeshProfile): string {
+  let hash = 0;
+  for (const byte of profile.key) hash = (hash * 31 + byte) >>> 0;
+  return `${profile.channel}|${profile.region}|${profile.preset}|${hash.toString(16)}`;
+}
+
+const statusKey = (nodeId: number) => `excursion-radio-status-${nodeId}`;
+export const SETUP_STATUS_EVENT = "excursion-setup-status";
+
+/**
+ * What this phone last saw of a radio's setup: "ok" (matched the group), "stale" (matched older
+ * group settings), "needs" (not set up), or null (never checked by this phone).
+ */
+export function radioSetupStatus(nodeId: number): "ok" | "stale" | "needs" | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(statusKey(nodeId)) ?? "null") as
+      { ok: boolean; fingerprint: string | null } | null;
+    if (!saved) return null;
+    if (!saved.ok) return "needs";
+    const profile = readProfile();
+    return profile && saved.fingerprint !== fingerprint(profile) ? "stale" : "ok";
+  } catch {
+    return null;
+  }
+}
+
 export function RadioSetupPanel({ app, nodeId, children, settingsHost }: {
   app: ReturnType<typeof useExcursion>;
   nodeId: number;
@@ -59,6 +86,22 @@ export function RadioSetupPanel({ app, nodeId, children, settingsHost }: {
     }
     if (configured) localStorage.removeItem(expectedKey);
   }, [configured, expectedKey, profile, settings]);
+
+  // Remember what was seen, for the setup checklist on the Connect screen. Runs only when the
+  // result changes: `group` is rebuilt on every render, so compare its fingerprint instead.
+  const hasSettings = settings != null;
+  const seenPrint = configured && group ? fingerprint(group) : null;
+  useEffect(() => {
+    if (!hasSettings) return;
+    try {
+      const record = JSON.stringify({ ok: configured, fingerprint: seenPrint });
+      if (localStorage.getItem(statusKey(nodeId)) === record) return;
+      localStorage.setItem(statusKey(nodeId), record);
+      window.dispatchEvent(new Event(SETUP_STATUS_EVENT));
+    } catch {
+      /* storage unavailable: the checklist just shows the radio as not checked */
+    }
+  }, [configured, hasSettings, nodeId, seenPrint]);
 
   async function apply() {
     if (busy) return;

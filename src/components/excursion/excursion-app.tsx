@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { CHECK_IN_TIMEOUT_MS, type FollowerCheckIn } from "@/lib/ble/app-client";
 import type { BlePeer } from "@/lib/ble/transport";
 import { bearingDegrees, cardinalLabel, guideCue, haversineMeters, relativeBearing } from "@/lib/geo";
-import { FollowerReply, LEADER_KEY, RadioSetupPanel } from "./radio-setup";
+import { FollowerReply, LEADER_KEY, RadioSetupPanel, SETUP_STATUS_EVENT, radioSetupStatus } from "./radio-setup";
 import { useRadioCompass } from "./use-radio-compass";
 import { useExcursion } from "./use-excursion";
 import {
@@ -119,6 +119,13 @@ export function ExcursionApp() {
   const [view, setView] = useState<"main" | "settings">("main");
   const [settingsHost, setSettingsHost] = useState<HTMLDivElement | null>(null);
   const [groupSettingsHost, setGroupSettingsHost] = useState<HTMLDivElement | null>(null);
+  // Re-read each radio's saved setup state when the setup panel records a new one.
+  const [, setSetupSeen] = useState(0);
+  useEffect(() => {
+    const bump = () => setSetupSeen((value) => value + 1);
+    window.addEventListener(SETUP_STATUS_EVENT, bump);
+    return () => window.removeEventListener(SETUP_STATUS_EVENT, bump);
+  }, []);
   // Preview: sample screens while no radio is connected. See preview.ts.
   const [preview, setPreview] = useState<{ screen: PreviewScreen; at: number } | null>(null);
   const connectedId = online ? state.nodeId : null;
@@ -261,6 +268,7 @@ export function ExcursionApp() {
         <section className="panel">
           <h2>Connect group</h2>
           <p>Add your radios and choose one leader. All other selected radios are followers.</p>
+          <SetupChecklist group={group} connectedId={connectedId} />
           <fieldset>
             <legend>Group radios</legend>
             {group.radios.length === 0 && <p>Connect a radio to start adding your group.</p>}
@@ -268,6 +276,7 @@ export function ExcursionApp() {
               <div className="follower" key={id}>
                 <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
                   <small className="peer-details">{nodeName(id)}{connectedId === id ? " · Connected" : known[id]?.verified ? " · Verified over Bluetooth" : ""}</small>
+                  <SetupBadge nodeId={id} />
                 </div>
                 <div className="actions">
                   <label><input className="leader-choice" type="radio" name="group-leader" checked={group.leader === id} disabled={app.busy}
@@ -356,6 +365,72 @@ export function ExcursionApp() {
         <div ref={setSettingsHost} />
       </div>
     </main>
+  );
+}
+
+const SETUP_BADGES = {
+  ok: { label: "✓ Set up", tone: "okay" },
+  stale: { label: "Needs setup again", tone: "waiting" },
+  needs: { label: "Needs setup", tone: "waiting" },
+  unknown: { label: "Not checked yet", tone: "muted" },
+} as const;
+
+/**
+ * False on the first render. The page is pre-built without this phone's saved data, so anything
+ * read from localStorage is drawn only after the page has loaded, or React reports a mismatch.
+ */
+function useMounted() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return mounted;
+}
+
+/** Whether this phone last saw the radio set up with the group's current settings. */
+function SetupBadge({ nodeId }: { nodeId: number }) {
+  const mounted = useMounted();
+  if (!mounted) return null;
+  const badge = SETUP_BADGES[radioSetupStatus(nodeId) ?? "unknown"];
+  return <span className={`badge ${badge.tone} setup-badge`}>{badge.label}</span>;
+}
+
+/** The order to get a group ready, ticked off from what this phone has seen. */
+function SetupChecklist({ group, connectedId }: { group: { leader: number | null; radios: number[] }; connectedId: number | null }) {
+  const mounted = useMounted();
+  if (!mounted) return null;
+  const followers = group.radios.filter((id) => id !== group.leader);
+  const followersReady = followers.filter((id) => radioSetupStatus(id) === "ok").length;
+  const steps = [
+    { done: group.radios.length > 0 || connectedId != null, text: "Connect a radio", hint: "Find radios below and connect one." },
+    { done: group.leader != null, text: "Choose the leader", hint: "Add the connected radio, then pick Leader next to it." },
+    {
+      done: group.leader != null && radioSetupStatus(group.leader) === "ok",
+      text: "Set up the leader",
+      hint: "Connect the leader and use Set up this radio. Reconnect after it restarts to confirm.",
+    },
+    {
+      done: followers.length > 0 && followersReady === followers.length,
+      text: followers.length > 0 ? `Set up each follower (${followersReady} of ${followers.length})` : "Add and set up followers",
+      hint: "Connect each follower, add it to the group, and use Set up this radio.",
+    },
+  ];
+  const next = steps.findIndex((step) => !step.done);
+  return (
+    <ol className="checklist">
+      {steps.map((step, index) => (
+        <li key={step.text} className={step.done ? "done" : index === next ? "current" : ""}>
+          <span className="check" aria-hidden="true">{step.done ? "✓" : index + 1}</span>
+          <div>
+            <strong>{step.text}</strong>
+            {index === next && <small>{step.hint}</small>}
+          </div>
+        </li>
+      ))}
+      <li className={next === -1 ? "current" : ""}>
+        <span className="check" aria-hidden="true">{steps.length + 1}</span>
+        <div><strong>Connect the leader and open the dashboard</strong>
+          {next === -1 && <small>Use the button below.</small>}</div>
+      </li>
+    </ol>
   );
 }
 
