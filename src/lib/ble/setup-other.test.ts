@@ -5,7 +5,7 @@ import { Protobuf } from "@meshtastic/core";
 import {
   GPS_BROADCAST_SECONDS, GPS_UPDATE_SECONDS, HOP_LIMIT, type RadioSettings, type RadioSetup,
 } from "../meshtastic/setup.ts";
-import { setUpOtherRadio, type OtherSetupStep } from "./setup-other.ts";
+import { confirmRadio, setUpOtherRadio, setUpRadiosInTurn, type OtherSetupStep } from "./setup-other.ts";
 import type { BleEvent, BlePeer, BleTransport } from "./transport.ts";
 
 const setup: RadioSetup = {
@@ -56,6 +56,18 @@ function fakeRadio(log: string[], nodeId: number, settings: RadioSettings): BleT
 }
 
 const peer: BlePeer = { deviceId: "ble-a688", name: "Meshtastic_a688" };
+/** No waiting between tries in tests. */
+const fast = { firstTryMs: 0, retryMs: 0 };
+
+/** A radio still restarting: Bluetooth cannot reach it yet. */
+function restartingRadio(log: string[]): BleTransport {
+  return {
+    async connect() { log.push("not back yet"); throw new Error("Device not found"); },
+    async disconnect() { /* nothing open */ },
+    async writeCommand() { /* not used */ },
+    subscribe() { return () => undefined; },
+  } as BleTransport;
+}
 
 describe("setUpOtherRadio", () => {
   it("connects, applies the setup, lets go, and connects again to confirm it", async () => {
@@ -65,7 +77,7 @@ describe("setUpOtherRadio", () => {
     const radios = [fakeRadio(log, 0x1001a688, setUpSettings({ channel: "", region: 0 })),
       fakeRadio(log, 0x1001a688, setUpSettings())];
     const result = await setUpOtherRadio(peer, setup, (step) => steps.push(step),
-      { makeTransport: () => radios.shift()!, restartWaitMs: 0 });
+      { makeTransport: () => radios.shift()!, ...fast });
     assert.deepEqual(result, { nodeId: 0x1001a688, confirmed: true });
     assert.deepEqual(steps, ["connecting", "applying", "restarting", "checking"]);
     assert.deepEqual(log, ["connect 1001a688", "apply Ana/ANA", "disconnect 1001a688", "connect 1001a688", "disconnect 1001a688"]);
@@ -74,7 +86,7 @@ describe("setUpOtherRadio", () => {
   it("uses the node number read after the restart, since setting the first region can change it", async () => {
     const log: string[] = [];
     const radios = [fakeRadio(log, 0x1001a688, setUpSettings({ region: 0 })), fakeRadio(log, 0x77c3d4e5, setUpSettings())];
-    const result = await setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => radios.shift()!, restartWaitMs: 0 });
+    const result = await setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => radios.shift()!, ...fast });
     assert.equal(result.nodeId, 0x77c3d4e5);
     assert.equal(result.confirmed, true);
   });
@@ -82,7 +94,7 @@ describe("setUpOtherRadio", () => {
   it("reports an unconfirmed setup when the radio reads back different settings", async () => {
     const log: string[] = [];
     const radios = [fakeRadio(log, 0x1001a688, setUpSettings()), fakeRadio(log, 0x1001a688, setUpSettings({ hopLimit: 3 }))];
-    const result = await setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => radios.shift()!, restartWaitMs: 0 });
+    const result = await setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => radios.shift()!, ...fast });
     assert.equal(result.confirmed, false);
   });
 
@@ -91,9 +103,63 @@ describe("setUpOtherRadio", () => {
     const failing = fakeRadio(log, 0x1001a688, setUpSettings());
     failing.applySetup = async () => { throw new Error("The radio refused the settings."); };
     await assert.rejects(
-      setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => failing, restartWaitMs: 0 }),
+      setUpOtherRadio(peer, setup, () => undefined, { makeTransport: () => failing, ...fast }),
       /refused/,
     );
     assert.deepEqual(log, ["connect 1001a688", "disconnect 1001a688"]);
+  });
+});
+
+describe("confirmRadio", () => {
+  it("keeps trying until the radio is back from its restart", async () => {
+    const log: string[] = [];
+    const radios = [restartingRadio(log), restartingRadio(log), fakeRadio(log, 0x1001a688, setUpSettings())];
+    const steps: OtherSetupStep[] = [];
+    const result = await confirmRadio(peer, setup, (step) => steps.push(step), { makeTransport: () => radios.shift()!, ...fast });
+    assert.deepEqual(result, { nodeId: 0x1001a688, confirmed: true });
+    assert.deepEqual(log, ["not back yet", "not back yet", "connect 1001a688", "disconnect 1001a688"]);
+    assert.deepEqual(steps, ["restarting", "restarting", "restarting", "checking"]);
+  });
+
+  it("gives up with a clear message when the radio never comes back", async () => {
+    const log: string[] = [];
+    await assert.rejects(
+      confirmRadio(peer, setup, () => undefined, { makeTransport: () => restartingRadio(log), firstTryMs: 0, retryMs: 5, giveUpMs: 30 }),
+      /did not come back after restarting.*Device not found/,
+    );
+    assert.ok(log.length >= 2, "tried more than once");
+  });
+});
+
+describe("setUpRadiosInTurn", () => {
+  it("writes one radio at a time and starts the next while the previous one restarts", async () => {
+    const log: string[] = [];
+    let releaseFirstCheck = () => undefined as void;
+    const firstCheck = new Promise<void>((resolve) => { releaseFirstCheck = resolve; });
+    await setUpRadiosInTurn(
+      ["A", "B", "C"],
+      async (item) => {
+        log.push(`write ${item}`);
+        // B's write starts before A's check has finished.
+        if (item === "B") releaseFirstCheck();
+        return item !== "C";
+      },
+      async (item) => {
+        if (item === "A") await firstCheck;
+        log.push(`checked ${item}`);
+      },
+    );
+    assert.ok(log.indexOf("write B") < log.indexOf("checked A"), "B was written while A was still restarting");
+    assert.ok(log.includes("checked A") && log.includes("checked B"));
+    assert.ok(!log.includes("checked C"), "a failed write is not checked");
+  });
+
+  it("waits for every check, even when one fails", async () => {
+    const done: string[] = [];
+    await setUpRadiosInTurn(["A", "B"], async () => true, async (item) => {
+      if (item === "A") throw new Error("lost");
+      done.push(item);
+    });
+    assert.deepEqual(done, ["B"]);
   });
 });

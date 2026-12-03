@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { setUpOtherRadio, type OtherSetupStep } from "@/lib/ble/setup-other";
+import { applyToRadio, confirmRadio, setUpRadiosInTurn, type OtherSetupStep } from "@/lib/ble/setup-other";
 import type { BlePeer } from "@/lib/ble/transport";
 import { validateSetup, type MeshProfile, type RadioSetup } from "@/lib/meshtastic/setup";
 import { SETUP_STATUS_EVENT, readGroupProfile, recordSetupStatus } from "./radio-setup";
@@ -15,7 +15,7 @@ type RowStatus =
 const STEP_TEXT: Record<OtherSetupStep, string> = {
   connecting: "Connecting…",
   applying: "Applying group setup…",
-  restarting: "Restarting the radio…",
+  restarting: "Restarting… connecting again as soon as it is back",
   checking: "Checking the settings…",
 };
 
@@ -34,7 +34,7 @@ export function shortFrom(name: string): string {
  * the name typed for it, is checked after it restarts, and is added to the group.
  */
 export function SetUpRadios({
-  peers, scanning, connectedPeerId, onScan, onAdded, setUpRadio = setUpOtherRadio, groupProfile,
+  peers, scanning, connectedPeerId, onScan, onAdded, apply = applyToRadio, confirm = confirmRadio, groupProfile,
 }: {
   peers: BlePeer[];
   scanning: boolean;
@@ -43,7 +43,9 @@ export function SetUpRadios({
   onScan: () => void;
   /** Called with the radio's node number once its setup is confirmed. */
   onAdded: (nodeId: number) => void;
-  setUpRadio?: typeof setUpOtherRadio;
+  /** Preview only: stand-ins for writing to and checking a radio. */
+  apply?: typeof applyToRadio;
+  confirm?: typeof confirmRadio;
   /** Preview only: sample group settings instead of the ones saved on this phone. */
   groupProfile?: MeshProfile;
 }) {
@@ -78,45 +80,71 @@ export function SetUpRadios({
     setNames((current) => ({ ...current, [id]: { ...entry(id), shortName: shortName.toUpperCase(), shortEdited: true } }));
   }
 
-  /** Sets up one radio. Returns false if it was skipped or failed. */
-  async function setUp(peer: BlePeer): Promise<boolean> {
+  const show = (peer: BlePeer, row: RowStatus) => setStatus((current) => ({ ...current, [peer.deviceId]: row }));
+
+  /** The setup for a row, or null (with the reason shown on the row) if it cannot be set up yet. */
+  function prepare(peer: BlePeer): RadioSetup | null {
     const group = groupProfile ?? readGroupProfile();
-    if (!group) return false;
+    if (!group) return null;
     const { name, shortName } = entry(peer.deviceId);
     const setup: RadioSetup = { profile: group, name: name.trim(), shortName };
     try {
       validateSetup(setup);
+      return setup;
     } catch (error) {
-      setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "error", message: (error as Error).message } }));
-      return false;
+      show(peer, { kind: "error", message: (error as Error).message });
+      return null;
     }
-    setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "busy", step: "connecting" } }));
+  }
+
+  /** Write the setup to a radio. True once written; the radio then restarts. */
+  async function write(peer: BlePeer, setup: RadioSetup): Promise<boolean> {
+    show(peer, { kind: "busy", step: "connecting" });
     try {
-      const result = await setUpRadio(peer, setup, (step) =>
-        setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "busy", step } })));
-      recordSetupStatus(result.nodeId, result.confirmed, group);
-      if (result.confirmed) onAdded(result.nodeId);
-      setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "done", confirmed: result.confirmed } }));
-      return result.confirmed;
+      await apply(peer, setup, (step) => show(peer, { kind: "busy", step }));
+      return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Setup failed. Keep the radio near the phone and try again.";
-      setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "error", message } }));
+      show(peer, { kind: "error", message: error instanceof Error ? error.message : "Setup failed. Keep the radio near the phone and try again." });
       return false;
     }
   }
 
+  /** Reach the radio again after its restart, check it, and add it to the group if it matches. */
+  async function check(peer: BlePeer, setup: RadioSetup): Promise<void> {
+    try {
+      const result = await confirm(peer, setup, (step) => show(peer, { kind: "busy", step }));
+      recordSetupStatus(result.nodeId, result.confirmed, setup.profile);
+      if (result.confirmed) onAdded(result.nodeId);
+      show(peer, { kind: "done", confirmed: result.confirmed });
+    } catch (error) {
+      show(peer, { kind: "error", message: error instanceof Error ? error.message : "Could not check the radio after setup." });
+    }
+  }
+
+  async function setUp(peer: BlePeer) {
+    const setup = prepare(peer);
+    if (setup && await write(peer, setup)) await check(peer, setup);
+  }
+
+  /**
+   * Every row with a name that is not already set up. Writes go one radio at a time; each radio's
+   * restart and check overlap with the next radio's write.
+   */
   async function setUpAll() {
     setRunningAll(true);
     try {
+      const jobs: Array<{ peer: BlePeer; setup: RadioSetup }> = [];
       for (const peer of rows) {
         const row = status[peer.deviceId];
         if (row?.kind === "done" && row.confirmed) continue;
         if (!entry(peer.deviceId).name.trim()) {
-          setStatus((current) => ({ ...current, [peer.deviceId]: { kind: "error", message: "Add a name first." } }));
+          show(peer, { kind: "error", message: "Add a name first." });
           continue;
         }
-        await setUp(peer);
+        const setup = prepare(peer);
+        if (setup) jobs.push({ peer, setup });
       }
+      await setUpRadiosInTurn(jobs, ({ peer, setup }) => write(peer, setup), ({ peer, setup }) => check(peer, setup));
     } finally {
       setRunningAll(false);
     }

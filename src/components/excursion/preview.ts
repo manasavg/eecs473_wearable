@@ -26,19 +26,24 @@ export const PREVIEW_GROUP_PROFILE = {
   key: Array.from({ length: 32 }, (_, index) => index),
 };
 
-/**
- * Stands in for setting up another radio: steps through the same stages with short pauses and
- * reports success. Touches no radio and saves nothing.
- */
-export async function previewSetUpRadio(
-  _peer: { deviceId: string },
-  _setup: unknown,
-  onStep: (step: "connecting" | "applying" | "restarting" | "checking") => void,
-): Promise<{ nodeId: number; confirmed: boolean }> {
-  for (const step of ["connecting", "applying", "restarting", "checking"] as const) {
-    onStep(step);
-    await new Promise((resolve) => setTimeout(resolve, 700));
-  }
+type Step = "connecting" | "applying" | "restarting" | "checking";
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Stands in for writing to another radio: connecting, then applying. Touches no radio. */
+export async function previewApply(_peer: unknown, _setup: unknown, onStep: (step: Step) => void): Promise<{ nodeId: number }> {
+  onStep("connecting");
+  await pause(600);
+  onStep("applying");
+  await pause(900);
+  return { nodeId: 0 };
+}
+
+/** Stands in for the restart and check, which overlap with the next radio's write. Saves nothing. */
+export async function previewConfirm(_peer: unknown, _setup: unknown, onStep: (step: Step) => void): Promise<{ nodeId: number; confirmed: boolean }> {
+  onStep("restarting");
+  await pause(2500);
+  onStep("checking");
+  await pause(600);
   return { nodeId: 0, confirmed: true };
 }
 

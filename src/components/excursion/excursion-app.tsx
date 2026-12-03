@@ -18,7 +18,8 @@ import {
   PREVIEW_GROUP_PROFILE,
   PREVIEW_LEADER,
   PREVIEW_PEERS,
-  previewSetUpRadio,
+  previewApply,
+  previewConfirm,
   previewApp,
   type PreviewScreen,
 } from "./preview";
@@ -459,7 +460,8 @@ function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {
   if (screen === "setup") {
     // Sample nearby radios with a simulated setup: nothing is connected, sent or saved.
     return <SetUpRadios peers={PREVIEW_PEERS} scanning={false} connectedPeerId={null} onScan={() => undefined}
-      onAdded={() => undefined} setUpRadio={previewSetUpRadio as never} groupProfile={PREVIEW_GROUP_PROFILE} />;
+      onAdded={() => undefined} apply={previewApply as never} confirm={previewConfirm as never}
+      groupProfile={PREVIEW_GROUP_PROFILE} />;
   }
   return (
     <>
