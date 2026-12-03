@@ -201,13 +201,21 @@ export function ExcursionApp() {
     else if (connectedId != null || state.error) setPendingLeader(null);
   }, [app.busy, connectedId, group.leader, openLeader, pendingLeader, state.error]);
 
+  // Names of radios whose ID is certain: confirmed over Bluetooth, or already in the group. Another
+  // entry with the same name but a different, unverified ID is an old copy of that radio: radios
+  // remember every ID they have heard, and a radio can get a new ID when it is set up or reflashed.
+  // Those copies can never be added, so they are left out of the list.
+  const certainNames = new Set(Object.entries(known)
+    .filter(([id, radio]) => radio.name && (radio.verified || group.radios.includes(Number(id))))
+    .map(([, radio]) => radio.name));
   const candidates = Object.entries(known).map(([id, radio]) => ({ id: Number(id), ...radio }))
-    .filter(({ id }) => !group.radios.includes(id) && !hidden.includes(id));
+    .filter(({ id }) => !group.radios.includes(id) && !hidden.includes(id))
+    .filter(({ name, verified }) => verified || !name || !certainNames.has(name));
   const recent = candidates.filter(({ id, heardAt }) => id === connectedId || (heardAt != null && Date.now() - heardAt <= DISCOVERY_MAX_AGE));
   const older = candidates.filter((radio) => !recent.includes(radio));
   const names = new Set<string>();
   const duplicateNames = new Set<string | undefined>();
-  for (const { name } of Object.values(known)) {
+  for (const { name } of candidates) {
     if (!name) continue;
     if (names.has(name)) duplicateNames.add(name);
     names.add(name);
