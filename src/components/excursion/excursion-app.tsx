@@ -119,6 +119,9 @@ export function ExcursionApp() {
       : readRadioIds(`excursion-leader-${leader}-hidden`);
   });
   const [showOlder, setShowOlder] = useState(false);
+  // The Connect screen is a series of steps, one page each. See STEP_TITLES.
+  const [step, setStep] = useState(0);
+  const [selectedPeers, setSelectedPeers] = useState<BlePeer[]>([]);
   const [pendingLeader, setPendingLeader] = useState<number | null>(null);
   // Settings is shown over the current screen. The screen underneath stays mounted, hidden,
   // so its alerts, notifications and unsaved inputs keep running while Settings is open.
@@ -220,6 +223,32 @@ export function ExcursionApp() {
     if (names.has(name)) duplicateNames.add(name);
     names.add(name);
   }
+  const followers = group.radios.filter((id) => id !== group.leader);
+  const leaderReady = group.leader != null && radioSetupStatus(group.leader) === "ok";
+  const nearby = app.peers.filter((peer) => peer.deviceId !== app.connectedPeer?.deviceId);
+  const stepDone = [
+    connectedId != null,
+    leaderReady,
+    selectedPeers.length > 0 || followers.length > 0,
+    followers.length > 0 && followers.every((id) => radioSetupStatus(id) === "ok"),
+    false,
+  ];
+
+  // A group set up before starts at the last step; Back reaches the others. Read after loading,
+  // since the saved group is only on this phone.
+  useEffect(() => {
+    const saved = readGroup();
+    if (saved.leader != null && radioSetupStatus(saved.leader) === "ok") setStep(STEP_TITLES.length - 1);
+  }, []);
+
+  function goNext() {
+    // Step 1 makes the connected radio the leader.
+    if (step === 0 && connectedId != null && group.leader !== connectedId) {
+      setGroup((previous) => ({ leader: connectedId, radios: [...new Set([connectedId, ...previous.radios])] }));
+    }
+    setStep(Math.min(step + 1, STEP_TITLES.length - 1));
+  }
+
   const showingPreview = PREVIEW_ENABLED && preview != null && state.mode === "idle" ? preview : null;
   const showingSettings = !showingPreview && view === "settings";
 
@@ -279,88 +308,180 @@ export function ExcursionApp() {
       {appError && <p className="warning" role="alert">{appError}</p>}
       <div hidden={showingSettings || Boolean(showingPreview)}>
       {activeScreen === "setup" && (
-        <section className="panel">
-          <h2>Connect group</h2>
-          <p>Add your radios and choose one leader. All other selected radios are followers.</p>
-          <SetupChecklist group={group} connectedId={connectedId} />
-          <fieldset>
-            <legend>Group radios</legend>
-            {group.radios.length === 0 && <p>Connect a radio to start adding your group.</p>}
-            {group.radios.map((id) => (
-              <div className="follower" key={id}>
-                <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
-                  <small className="peer-details">{nodeName(id)}{connectedId === id ? " · Connected" : known[id]?.verified ? " · Verified over Bluetooth" : ""}</small>
-                  <SetupBadge nodeId={id} />
-                </div>
-                <div className="actions">
-                  <label><input className="leader-choice" type="radio" name="group-leader" checked={group.leader === id} disabled={app.busy}
-                    onChange={() => setGroup((previous) => ({ ...previous, leader: id }))} /> Leader</label>
-                  {group.leader !== id && <small>Follower</small>}
-                  <button className="secondary" disabled={app.busy} onClick={() => removeRadio(id)} aria-label={`Remove ${nodeName(id)}`}>Remove</button>
-                </div>
-              </div>
-            ))}
-          </fieldset>
-          <div className="actions">
-            <button disabled={!leaderAvailable || app.busy} onClick={() => void connectLeader()}>
-              {group.leader === connectedId && connectedId != null ? "Open leader dashboard" : "Connect leader and open dashboard"}
-            </button>
-          </div>
-          {group.leader != null && !leaderAvailable && <p>Connect the selected leader below to open its dashboard.</p>}
-          {older.length > 0 && <button className="secondary" onClick={() => setShowOlder(!showOlder)}>
-            {showOlder ? "Hide older radios" : `Show older radios (${older.length})`}
-          </button>}
-          {candidates.some(({ name }) => duplicateNames.has(name)) && (
-            <p>Some radios share a name. Connect the physical radio below, then tap Add connected radio to use its exact ID.</p>
-          )}
-          {(showOlder ? [...recent, ...older] : recent).map(({ id, name, heardAt, verified }) => (
-            <div className="follower" key={id}>
-              <div><strong>{name ?? nodeName(id)}</strong><small className="peer-details">
-                {radioDetails(id, heardAt)}{verified ? " · Verified over Bluetooth" : duplicateNames.has(name) ? " · Same name, ID unverified" : ""}
-              </small></div>
-              <div className="actions">
-                <button className="secondary" disabled={app.busy || (!verified && duplicateNames.has(name))} onClick={() => addRadio(id)}>Add</button>
-                <button className="secondary" onClick={() => updateHidden([...hidden, id])} aria-label={`Hide ${nodeName(id)}`}>Hide</button>
-              </div>
-            </div>
-          ))}
-          {hidden.length > 0 && <button className="secondary" onClick={() => updateHidden([])}>Show hidden radios again</button>}
-        </section>
+        <p className="step-title"><span className="kicker">STEP {step + 1} OF {STEP_TITLES.length}</span>
+          <strong>{STEP_TITLES[step]}</strong></p>
       )}
-      {activeScreen === "setup" && <section className="panel radio">
-        <div>
-          <h2>Connect a radio</h2>
-          <p>{connectedName ?? (state.connection === "scanning" ? "Confirm the Bluetooth PIN if prompted." : "Connect radios over Bluetooth one at a time.")}</p>
-          {connectedId != null && <small className="peer-details">Radio ID {nodeName(connectedId)}</small>}
-        </div>
-        <div className="actions">
-          {activeScreen === "setup" && connectedId != null && !group.radios.includes(connectedId) &&
-            <button disabled={app.busy} onClick={() => addRadio(connectedId)}>Add connected radio</button>}
-          {state.mode !== "idle" && <button className="secondary" disabled={app.busy} onClick={() => { setScreen("setup"); void app.leave(); }}>Disconnect</button>}
-          {state.mode === "idle" && <>
+      {activeScreen === "setup" && step === 0 && (
+        <section className="panel">
+          <p>Turn on the radio the leader will carry and keep it near the phone. Connect to it here.
+            {state.connection === "scanning" ? " Confirm the Bluetooth PIN if prompted." : ""}</p>
+          {connectedId != null && (
+            <div className="follower">
+              <div><strong>{connectedName ?? nodeName(connectedId)}</strong>
+                <small className="peer-details">{nodeName(connectedId)} · Connected</small></div>
+              {state.mode !== "idle" && <button className="secondary" disabled={app.busy}
+                onClick={() => { setScreen("setup"); void app.leave(); }}>Disconnect</button>}
+            </div>
+          )}
+          {connectedId != null && group.leader != null && connectedId !== group.leader && (
+            <p>The saved leader is {known[group.leader]?.name ?? nodeName(group.leader)}. Next makes this radio the leader instead.</p>
+          )}
+          {state.mode === "idle" && <div className="actions">
             <button disabled={app.busy || app.scanning} onClick={() => void (Capacitor.isNativePlatform() ? app.lookForDevices() : app.connectBeacon())}>
               {app.scanning ? "Scanning…" : "Find radios"}
             </button>
-            {app.rememberedName && <button className="secondary" disabled={app.busy || app.scanning} onClick={() => void app.connectBeacon(true)}>Reconnect</button>}
+            {app.rememberedName && <button className="secondary" disabled={app.busy || app.scanning}
+              onClick={() => void app.connectBeacon(true)}>Reconnect {app.rememberedName}</button>}
+          </div>}
+          {state.mode === "idle" && app.peers.map((peer) => (
+            <button key={peer.deviceId} className="secondary peer" disabled={app.busy}
+              onClick={() => void app.connectPeer(peer)}>{peer.name} <span>Connect</span></button>
+          ))}
+          {connectedId != null && (
+            <p className="step-aside">Is this radio a follower&apos;s?{" "}
+              <button className="link" disabled={app.busy} onClick={() => setScreen("follower")}>Open the follower screen</button></p>
+          )}
+        </section>
+      )}
+      {activeScreen === "setup" && step === 1 && (group.leader == null || connectedId !== group.leader) && (
+        <section className="panel">
+          {group.leader != null && leaderReady
+            ? <p className="okay">✓ {known[group.leader]?.name ?? nodeName(group.leader)} is set up. Tap Next.</p>
+            : <p>{state.connection === "reconnecting" ? "The leader is restarting. Reconnecting…"
+              : "Connect to the leader to set it up. After setup it restarts; reconnect to check it."}</p>}
+          {state.mode === "idle" && !leaderReady && <div className="actions">
+            {app.rememberedName && <button disabled={app.busy || app.scanning} onClick={() => void app.connectBeacon(true)}>Reconnect {app.rememberedName}</button>}
+            <button className="secondary" onClick={() => setStep(0)}>Back to Connect</button>
+          </div>}
+        </section>
+      )}
+      {activeScreen === "setup" && step === 1 && group.leader != null && connectedId === group.leader && leaderReady && (
+        <section className="panel">
+          <p className="okay">✓ {connectedName ?? nodeName(group.leader)} is set up with the group settings. Tap Next.</p>
+          <p>Its radio settings are in Settings.</p>
+        </section>
+      )}
+      {activeScreen === "setup" && step === 2 && (
+        <section className="panel">
+          <p>Turn on each follower radio and keep it near the phone. Select the radios in your group; you set them up and name them next.</p>
+          {Capacitor.isNativePlatform() ? <>
+            <button className="secondary" disabled={app.busy || app.scanning} onClick={() => void app.lookForDevices()}>
+              {app.scanning ? "Looking…" : "Find radios"}
+            </button>
+            {nearby.length === 0 && !app.scanning && <p>No other radios found yet. Turn them on and tap Find radios.</p>}
+            {nearby.map((peer) => (
+              <label key={peer.deviceId} className="follower choice-row">
+                <span><input type="checkbox" className="leader-choice" checked={selectedPeers.some((item) => item.deviceId === peer.deviceId)}
+                  onChange={(event) => setSelectedPeers((current) => event.target.checked
+                    ? [...current, peer] : current.filter((item) => item.deviceId !== peer.deviceId))} />{" "}
+                  <strong>{peer.name}</strong></span>
+              </label>
+            ))}
+          </> : <p>Setting up followers needs the Excursion app on a phone or Mac.</p>}
+          {followers.length > 0 && <>
+            <h3 className="step-subhead">In the group</h3>
+            {followers.map((id) => (
+              <div className="follower" key={id}>
+                <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
+                  <small className="peer-details">{nodeName(id)}</small><SetupBadge nodeId={id} /></div>
+                <button className="secondary" disabled={app.busy} onClick={() => removeRadio(id)} aria-label={`Remove ${nodeName(id)}`}>Remove</button>
+              </div>
+            ))}
           </>}
-        </div>
-        {state.mode === "idle" && app.peers.map((peer) => (
-          <button key={peer.deviceId} className="secondary peer" disabled={app.busy}
-            onClick={() => void app.connectPeer(peer)}>{peer.name} <span>Connect</span></button>
-        ))}
-      </section>}
-      {activeScreen === "setup" && Capacitor.isNativePlatform() && (
-        <SetUpRadios peers={app.peers} scanning={app.scanning} connectedPeerId={app.connectedPeer?.deviceId ?? null}
-          onScan={() => void app.lookForDevices()} onAdded={addRadio} />
+          {(recent.length > 0 || older.length > 0) && <details>
+            <summary>Radios already set up, heard over the group channel ({recent.length + older.length})</summary>
+            {candidates.some(({ name }) => duplicateNames.has(name)) && (
+              <p>Some radios share a name. Connect the physical radio to use its exact ID.</p>
+            )}
+            {(showOlder ? [...recent, ...older] : recent).map(({ id, name, heardAt, verified }) => (
+              <div className="follower" key={id}>
+                <div><strong>{name ?? nodeName(id)}</strong><small className="peer-details">
+                  {radioDetails(id, heardAt)}{verified ? " · Verified over Bluetooth" : duplicateNames.has(name) ? " · Same name, ID unverified" : ""}
+                </small></div>
+                <div className="actions">
+                  <button className="secondary" disabled={app.busy || (!verified && duplicateNames.has(name))} onClick={() => addRadio(id)}>Add</button>
+                  <button className="secondary" onClick={() => updateHidden([...hidden, id])} aria-label={`Hide ${nodeName(id)}`}>Hide</button>
+                </div>
+              </div>
+            ))}
+            {older.length > 0 && <button className="secondary" onClick={() => setShowOlder(!showOlder)}>
+              {showOlder ? "Hide older radios" : `Show older radios (${older.length})`}
+            </button>}
+            {hidden.length > 0 && <button className="secondary" onClick={() => updateHidden([])}>Show hidden radios again</button>}
+          </details>}
+        </section>
+      )}
+      {activeScreen === "setup" && step === 3 && (
+        Capacitor.isNativePlatform() ? (
+          <SetUpRadios peers={selectedPeers} scanning={false} connectedPeerId={app.connectedPeer?.deviceId ?? null}
+            onScan={() => setStep(2)} onAdded={addRadio} title="Name and set up" showFind={false}
+            intro="Give each follower a name and set it up. The leader stays connected. Keep each radio near the phone."
+            empty={followers.length > 0 ? "No new radios selected. The followers already in the group are below." : "No radios selected. Go Back to choose followers."} />
+        ) : <section className="panel"><p>Setting up followers needs the Excursion app on a phone or Mac.</p></section>
+      )}
+      {activeScreen === "setup" && step === 3 && followers.length > 0 && (
+        <section className="panel">
+          <h2>Followers in the group</h2>
+          {followers.map((id) => (
+            <div className="follower" key={id}>
+              <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
+                <small className="peer-details">{nodeName(id)}</small><SetupBadge nodeId={id} /></div>
+            </div>
+          ))}
+        </section>
+      )}
+      {activeScreen === "setup" && step === 4 && (
+        <section className="panel">
+          {group.leader == null ? <p>No leader chosen yet. Go back to step 1.</p> : <>
+            <div className="follower">
+              <div><strong>{known[group.leader]?.name ?? nodeName(group.leader)}</strong>
+                <small className="peer-details">Leader · {nodeName(group.leader)}{connectedId === group.leader ? " · Connected" : ""}</small>
+                <SetupBadge nodeId={group.leader} /></div>
+            </div>
+            {followers.map((id) => (
+              <div className="follower" key={id}>
+                <div><strong>{known[id]?.name ?? nodeName(id)}</strong>
+                  <small className="peer-details">Follower · {nodeName(id)}</small><SetupBadge nodeId={id} /></div>
+                <button className="secondary" disabled={app.busy} onClick={() => removeRadio(id)} aria-label={`Remove ${nodeName(id)}`}>Remove</button>
+              </div>
+            ))}
+            {followers.length === 0 && <p>No followers yet. Go back to add them.</p>}
+            <div className="actions step-main-action">
+              <button disabled={!leaderAvailable || app.busy} onClick={() => void connectLeader()}>
+                {group.leader === connectedId && connectedId != null ? "Open leader dashboard" : "Connect leader and open dashboard"}
+              </button>
+            </div>
+            {!leaderAvailable && <p>Connect the leader to open its dashboard: go back to step 1 and connect it.</p>}
+          </>}
+        </section>
       )}
       {state.nodeId != null && (
+        <div hidden={activeScreen === "setup" && (step !== 1 || connectedId !== group.leader || leaderReady)}>
         <RadioSetupPanel key={state.nodeId} app={app} nodeId={state.nodeId} settingsHost={settingsHost}>
           {activeScreen === "leader" && <Group key={state.nodeId} app={app} nodeId={state.nodeId}
             roster={group.radios.filter((id) => id !== group.leader)} settingsHost={groupSettingsHost} />}
           {activeScreen === "follower" && <FollowerReply app={app} nodeId={state.nodeId} />}
-          {activeScreen === "setup" && connectedId !== group.leader && <button className="secondary" disabled={app.busy}
-            onClick={() => setScreen("follower")}>Open follower dashboard</button>}
         </RadioSetupPanel>
+        </div>
+      )}
+      {activeScreen === "setup" && (
+        <>
+        {/* Keeps the last panel clear of the bar fixed to the bottom of the screen. */}
+        <div className="step-spacer" />
+        <nav className="step-footer" aria-label="Setup steps"><div className="step-footer-inner">
+          <div className="step-buttons">
+            {step > 0 ? <button className="secondary" onClick={() => setStep(step - 1)}>Back</button> : <span />}
+            {step < STEP_TITLES.length - 1 && (
+              <button className={stepDone[step] ? "" : "secondary"} disabled={app.busy || (step === 0 && connectedId == null)}
+                onClick={goNext}>{stepDone[step] || step === 0 ? "Next" : "Skip"}</button>
+            )}
+          </div>
+          <div className="step-progress" role="progressbar" aria-label="Setup progress"
+            aria-valuemin={1} aria-valuemax={STEP_TITLES.length} aria-valuenow={step + 1}>
+            <i style={{ width: `${((step + 1) / STEP_TITLES.length) * 100}%` }} />
+          </div>
+        </div></nav>
+        </>
       )}
       </div>
       <div hidden={!showingSettings || Boolean(showingPreview)}>
@@ -413,45 +534,7 @@ function SetupBadge({ nodeId }: { nodeId: number }) {
 }
 
 /** The order to get a group ready, ticked off from what this phone has seen. */
-function SetupChecklist({ group, connectedId }: { group: { leader: number | null; radios: number[] }; connectedId: number | null }) {
-  const mounted = useMounted();
-  if (!mounted) return null;
-  const followers = group.radios.filter((id) => id !== group.leader);
-  const followersReady = followers.filter((id) => radioSetupStatus(id) === "ok").length;
-  const steps = [
-    { done: group.radios.length > 0 || connectedId != null, text: "Connect a radio", hint: "Find radios below and connect one." },
-    { done: group.leader != null, text: "Choose the leader", hint: "Add the connected radio, then pick Leader next to it." },
-    {
-      done: group.leader != null && radioSetupStatus(group.leader) === "ok",
-      text: "Set up the leader",
-      hint: "Connect the leader and use Set up this radio. Reconnect after it restarts to confirm.",
-    },
-    {
-      done: followers.length > 0 && followersReady === followers.length,
-      text: followers.length > 0 ? `Set up each follower (${followersReady} of ${followers.length})` : "Add and set up followers",
-      hint: "Connect each follower, add it to the group, and use Set up this radio.",
-    },
-  ];
-  const next = steps.findIndex((step) => !step.done);
-  return (
-    <ol className="checklist">
-      {steps.map((step, index) => (
-        <li key={step.text} className={step.done ? "done" : index === next ? "current" : ""}>
-          <span className="check" aria-hidden="true">{step.done ? "✓" : index + 1}</span>
-          <div>
-            <strong>{step.text}</strong>
-            {index === next && <small>{step.hint}</small>}
-          </div>
-        </li>
-      ))}
-      <li className={next === -1 ? "current" : ""}>
-        <span className="check" aria-hidden="true">{steps.length + 1}</span>
-        <div><strong>Connect the leader and open the dashboard</strong>
-          {next === -1 && <small>Use the button below.</small>}</div>
-      </li>
-    </ol>
-  );
-}
+const STEP_TITLES = ["Connect the leader", "Set up the leader", "Choose followers", "Set up followers", "Open the dashboard"];
 
 /** The sample leader, follower and settings screens. Their buttons only act on sample data. */
 function PreviewScreens({ screen, at }: { screen: PreviewScreen; at: number }) {

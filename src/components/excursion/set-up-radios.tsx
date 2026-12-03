@@ -35,6 +35,9 @@ export function shortFrom(name: string): string {
  */
 export function SetUpRadios({
   peers, scanning, connectedPeerId, onScan, onAdded, apply = applyToRadio, confirm = confirmRadio, groupProfile,
+  title = "Set up radios",
+  intro = "Give each nearby radio a name and set it up without disconnecting. The connected radio stays connected. Keep each radio near the phone.",
+  empty, showFind = true,
 }: {
   peers: BlePeer[];
   scanning: boolean;
@@ -48,6 +51,12 @@ export function SetUpRadios({
   confirm?: typeof confirmRadio;
   /** Preview only: sample group settings instead of the ones saved on this phone. */
   groupProfile?: MeshProfile;
+  title?: string;
+  intro?: string;
+  /** Shown when there are no radios to list. */
+  empty?: string;
+  /** False when the radios were already chosen, as in the setup steps. */
+  showFind?: boolean;
 }) {
   // The group profile is saved on this phone. Read it after the page loads, and again whenever a
   // radio's setup is recorded: setting up the first radio is what creates it.
@@ -155,7 +164,7 @@ export function SetUpRadios({
   return (
     <section className="panel">
       <div className="section-heading">
-        <h2>Set up radios</h2>
+        <h2>{title}</h2>
         {profile && rows.length > 1 && (
           <button disabled={busy || runningAll} onClick={() => void setUpAll()}>
             {runningAll ? "Setting up…" : "Set up all"}
@@ -163,14 +172,14 @@ export function SetUpRadios({
         )}
       </div>
       {!profile ? (
-        <p>Set up one radio first: connect it and use Set up this radio. That creates the group&apos;s channel and key, which every other radio then gets here.</p>
+        <p>Set up the leader first: connect it and apply the group setup. That creates the group&apos;s channel and key, which every other radio then gets here.</p>
       ) : (
         <>
-          <p>Give each nearby radio a name and set it up without disconnecting. The connected radio stays connected. Keep each radio near the phone.</p>
-          <button className="secondary" disabled={scanning || busy || runningAll} onClick={onScan}>
+          <p>{intro}</p>
+          {showFind && <button className="secondary" disabled={scanning || busy || runningAll} onClick={onScan}>
             {scanning ? "Looking…" : "Find radios"}
-          </button>
-          {rows.length === 0 && !scanning && <p>No other radios found yet. Turn them on and tap Find radios.</p>}
+          </button>}
+          {rows.length === 0 && !scanning && <p>{empty ?? "No other radios found yet. Turn them on and tap Find radios."}</p>}
           {rows.map((peer) => {
             const row = status[peer.deviceId] ?? { kind: "idle" };
             const { name, shortName } = entry(peer.deviceId);
