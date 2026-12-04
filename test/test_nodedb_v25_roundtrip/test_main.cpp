@@ -320,6 +320,19 @@ static void test_fullRoundTrip_headerAndSatelliteFidelity(void)
     pos.location_source = meshtastic_Position_LocSource_LOC_INTERNAL;
     pos.precision_bits = 32;
     nodeDB->updatePosition(P, pos);
+
+    // A remote no-fix report can carry GPS source and time without a location.
+    // Its metadata must leave the saved position intact across the disk round trip.
+    meshtastic_Position noFix = meshtastic_Position_init_zero;
+    noFix.time = pos.time + 10;
+    noFix.timestamp = noFix.time;
+    noFix.location_source = meshtastic_Position_LocSource_LOC_INTERNAL;
+    nodeDB->updatePosition(P, noFix);
+    meshtastic_PositionLite cached;
+    TEST_ASSERT_TRUE(nodeDB->copyNodePosition(P, cached));
+    TEST_ASSERT_EQUAL_INT32(pos.latitude_i, cached.latitude_i);
+    TEST_ASSERT_EQUAL_INT32(pos.longitude_i, cached.longitude_i);
+    TEST_ASSERT_EQUAL_UINT32(pos.time, cached.time);
 #endif
 
     addUserNode(T, 0x12);

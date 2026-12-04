@@ -2383,6 +2383,8 @@ void NodeDB::installDefaultDeviceState()
     pickNewNodeNum(); // based on macaddr now
 #ifdef USERPREFS_CONFIG_OWNER_LONG_NAME
     snprintf(owner.long_name, sizeof(owner.long_name), (const char *)USERPREFS_CONFIG_OWNER_LONG_NAME);
+#elif defined(WEARABLE)
+    snprintf(owner.long_name, sizeof(owner.long_name), "Wearable %08x", getNodeNum());
 #else
     snprintf(owner.long_name, sizeof(owner.long_name), "Meshtastic %04x", getNodeNum() & 0x0ffff);
 #endif
@@ -3840,11 +3842,10 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
 
             setLocalPosition(p);
             slot = TypeConversions::ConvertToPositionLite(p);
-        } else if ((p.time > 0) && !p.latitude_i && !p.longitude_i && !p.timestamp && !p.location_source) {
-            // FIXME SPECIAL TIME SETTING PACKET FROM EUD TO RADIO
-            // (stop-gap fix for issue #900)
-            LOG_DEBUG("updatePosition SPECIAL time setting time=%u", p.time);
-            slot.time = p.time;
+        } else if (!p.latitude_i && !p.longitude_i) {
+            // A remote clock or no-fix report cannot replace the last known coordinates.
+            if (p.time && ((!slot.latitude_i && !slot.longitude_i) || (!p.timestamp && !p.location_source)))
+                slot.time = p.time;
         } else {
             // Be careful to only update fields that have been set by the REMOTE sender
             // A lot of position reports don't have time populated.  In that case, be careful to not blow away the time we

@@ -61,6 +61,14 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
         CallbackObserver<ExternalNotificationModule, const InputEvent *>(this, &ExternalNotificationModule::handleInputEvent);
 #endif
     uint32_t output = 0;
+#ifdef WEARABLE_CHECK_IN_REPLY_PIN
+    uint32_t checkInSender = 0;
+    uint8_t checkInChannel = 0;
+#endif
+#ifdef WEARABLE
+    uint32_t wearableAlertColor = 0;
+    bool checkInPending = false;
+#endif
 
 #ifdef NEOPIXEL_STATUS_NOTIFICATION_PIN
     Adafruit_NeoPixel notificationPixel = Adafruit_NeoPixel(1, NEOPIXEL_STATUS_NOTIFICATION_PIN, NEOPIXEL_STATUS_TYPE);
@@ -90,6 +98,9 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
     bool nagging();
 
     void stopNow();
+#ifdef WEARABLE_CHECK_IN_REPLY_PIN
+    void replyToCheckIn(bool needsHelp);
+#endif
 
     // Fire the configured message outputs for a non-message event such as a geofence crossing.
     void startNotification();

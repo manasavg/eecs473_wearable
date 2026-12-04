@@ -27,6 +27,19 @@
 #include "mesh/Throttle.h"
 #include "mesh/generated/meshtastic/rtttl.pb.h"
 #include <Arduino.h>
+#include <cstring>
+
+#ifdef WEARABLE
+#include <strings.h>
+#if !MESHTASTIC_EXCLUDE_BLUETOOTH
+#include "nimble/NimbleBluetooth.h"
+#endif
+#endif
+
+#if defined(WEARABLE_CHECK_IN_REPLY_PIN) && defined(FSCom)
+#include "SafeFile.h"
+#include "power/PowerHAL.h"
+#endif
 
 #if HAS_LIBNOTIFY
 #include "meshUtils.h"
@@ -75,6 +88,23 @@ meshtastic_RTTTLConfig rtttlConfig;
 static const char *rtttlConfigFile = "/prefs/ringtone.proto";
 #endif
 
+#if defined(WEARABLE_CHECK_IN_REPLY_PIN) && defined(FSCom)
+static constexpr char WEARABLE_LEADER_FILE[] = "/prefs/wearable-leader.dat";
+#endif
+
+#ifdef WEARABLE
+static bool wearablePhoneConnected()
+{
+#if !MESHTASTIC_EXCLUDE_BLUETOOTH
+    return nimbleBluetooth && nimbleBluetooth->isConnected();
+#else
+    return false;
+#endif
+}
+
+static constexpr uint32_t WEARABLE_CHECK_IN_COLOR = 0x0000FF;
+#endif
+
 ExternalNotificationModule *externalNotificationModule;
 
 bool externalCurrentState[3] = {};
@@ -103,21 +133,25 @@ int32_t ExternalNotificationModule::runOnce()
         // isNagging is the armed flag; nagCycleCutoff is only a deadline while it is set, so
         // short-circuit before the comparison. `millis() + durationMs` can land on any value.
         const bool nagWindowExpired = !isNagging || Throttle::deadlinePassed(nagCycleCutoff);
+        bool keepCheckInLed = false;
+#ifdef WEARABLE
+        keepCheckInLed = checkInPending;
+#endif
         if (nagWindowExpired && !isRtttlPlaying) {
-            // Turn off external notification immediately when timeout is reached, regardless of song state
-            ExternalNotificationModule::stopNow();
-            isNagging = false;
-            return INT32_MAX; // save cycles till we're needed again
+            if (isNagging || !keepCheckInLed)
+                stopNow();
+            if (!keepCheckInLed)
+                return INT32_MAX;
         }
 
-        // If the output is turned on, turn it back off after the given period of time.
-        if (isNagging) {
+        if (isNagging || keepCheckInLed) {
             delay = (moduleConfig.external_notification.output_ms ? moduleConfig.external_notification.output_ms
                                                                   : EXT_NOTIFICATION_MODULE_OUTPUT_MS);
-            // externalTurnedOn[] is when each output was last toggled, so these are intervals.
             if (Throttle::hasElapsed(externalTurnedOn[0], delay)) {
                 setExternalState(0, !getExternal(0));
             }
+        }
+        if (isNagging) {
             if (Throttle::hasElapsed(externalTurnedOn[1], delay)) {
                 setExternalState(1, !getExternal(1));
             }
@@ -253,7 +287,11 @@ void ExternalNotificationModule::setExternalState(uint8_t index, bool on)
 
 #endif
 #ifdef NEOPIXEL_STATUS_NOTIFICATION_PIN
+#ifdef WEARABLE
+        notificationPixel.setPixelColor(0, on ? wearableAlertColor : 0);
+#else
         notificationPixel.setPixelColor(0, on ? NEOPIXEL_STATUS_NOTIFICATION_COLOR : 0);
+#endif
         notificationPixel.show();
 #endif
         break;
@@ -315,6 +353,15 @@ void ExternalNotificationModule::stopNow()
     // Turn off all outputs
     LOG_INFO("Turning off setExternalStates");
     for (int i = 0; i < 3; i++) {
+#ifdef WEARABLE
+        if (i == 0 && checkInPending) {
+            if (wearableAlertColor != WEARABLE_CHECK_IN_COLOR) {
+                wearableAlertColor = WEARABLE_CHECK_IN_COLOR;
+                setExternalState(0, getExternal(0));
+            }
+            continue;
+        }
+#endif
         setExternalState(i, false);
         externalTurnedOn[i] = 0;
     }
@@ -327,6 +374,10 @@ void ExternalNotificationModule::stopNow()
     // Clearing isNagging disarms the cycle; nagCycleCutoff is never read without it.
     isNagging = false;
     buzzerShouldAlert = false;
+#ifdef WEARABLE
+    if (!checkInPending)
+        wearableAlertColor = 0;
+#endif
 
 #ifdef HAS_I2S
     // GPIO0 is used as mclk for I2S audio and set to OUTPUT by the sound library
@@ -341,6 +392,18 @@ ExternalNotificationModule::ExternalNotificationModule()
     : SinglePortModule("ExternalNotificationModule", meshtastic_PortNum_TEXT_MESSAGE_APP),
       concurrency::OSThread("ExternalNotification")
 {
+#if defined(WEARABLE_CHECK_IN_REPLY_PIN) && defined(FSCom)
+    {
+        concurrency::LockGuard guard(spiLock);
+        auto file = FSCom.open(WEARABLE_LEADER_FILE, FILE_O_READ);
+        uint32_t route[2] = {};
+        if (file && file.read(reinterpret_cast<uint8_t *>(route), sizeof(route)) == sizeof(route) &&
+            route[0] != 0 && !isBroadcast(route[0]) && route[0] != nodeDB->getNodeNum() && route[1] < MAX_NUM_CHANNELS) {
+            checkInSender = route[0];
+            checkInChannel = route[1];
+        }
+    }
+#endif
     /*
         Uncomment the preferences below if you want to use the module
         without having to configure it from the PythonAPI or WebUI.
@@ -431,6 +494,48 @@ ExternalNotificationModule::ExternalNotificationModule()
 
 ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
+#ifdef WEARABLE
+    if (isFromUs(&mp) || (!isBroadcast(mp.to) && !isToUs(&mp)))
+        return ProcessMessage::CONTINUE;
+
+    const auto &payload = mp.decoded.payload;
+    const size_t textSize = payload.size - (payload.size && payload.bytes[payload.size - 1] == ASCII_BELL);
+    const auto matches = [&payload, textSize](const char *text) {
+        return strlen(text) == textSize && strncasecmp(reinterpret_cast<const char *>(payload.bytes), text, textSize) == 0;
+    };
+
+    const bool emergency = !isBroadcast(mp.to) && matches("Need help");
+    const bool checkIn = !wearablePhoneConnected() && mp.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP &&
+                         (matches("Check in") || matches("Check-in"));
+    if (!emergency && !checkIn)
+        return ProcessMessage::CONTINUE;
+
+#ifdef FSCom
+    const bool routeChanged = checkIn && (checkInSender != getFrom(&mp) || checkInChannel != mp.channel);
+#endif
+    if (checkIn) {
+        checkInSender = getFrom(&mp);
+        checkInChannel = mp.channel;
+    }
+    if (moduleConfig.external_notification.enabled && !isSilenced) {
+        checkInPending |= checkIn;
+        wearableAlertColor = emergency ? 0xFF0000 : WEARABLE_CHECK_IN_COLOR;
+        armNagCycle();
+        setExternalState(0, true);
+        triggerVibraOutput();
+        setIntervalFromNow(0);
+    }
+#if defined(WEARABLE_CHECK_IN_REPLY_PIN) && defined(FSCom)
+    if (routeChanged && powerHAL_isPowerLevelSafe()) {
+        const uint32_t route[] = {checkInSender, checkInChannel};
+        SafeFile file(WEARABLE_LEADER_FILE, true);
+        const size_t written = file.write(reinterpret_cast<const uint8_t *>(route), sizeof(route));
+        if (!file.close() || written != sizeof(route))
+            LOG_WARN("Unable to save wearable leader");
+    }
+#endif
+    return ProcessMessage::CONTINUE;
+#else
     // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
     if (moduleConfig.external_notification.enabled && !isSilenced) {
         if (!isFromUs(&mp)) {
@@ -505,6 +610,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
     }
 
     return ProcessMessage::CONTINUE; // Let others look at this message also if they want
+#endif
 }
 
 void ExternalNotificationModule::triggerBuzzerOutput()
@@ -542,7 +648,8 @@ void ExternalNotificationModule::armNagCycle()
 {
     const uint32_t durationMs = moduleConfig.external_notification.nag_timeout
                                     ? moduleConfig.external_notification.nag_timeout * 1000UL
-                                    : moduleConfig.external_notification.output_ms;
+                                    : (moduleConfig.external_notification.output_ms ? moduleConfig.external_notification.output_ms
+                                                                                   : EXT_NOTIFICATION_MODULE_OUTPUT_MS);
     nagCycleCutoff = millis() + durationMs;
     LOG_INFO("Toggling nagCycleCutoff to %lu", nagCycleCutoff);
     isNagging = true;
@@ -642,6 +749,34 @@ void ExternalNotificationModule::handleSetRingtone(const char *from_msg)
 
     if (changed) {
         nodeDB->saveProto(rtttlConfigFile, meshtastic_RTTTLConfig_size, &meshtastic_RTTTLConfig_msg, &rtttlConfig);
+    }
+}
+#endif
+
+#ifdef WEARABLE_CHECK_IN_REPLY_PIN
+void ExternalNotificationModule::replyToCheckIn(bool needsHelp)
+{
+    if (wearablePhoneConnected() || !checkInSender)
+        return;
+
+    auto *reply = allocDataPacket();
+    if (!reply)
+        return;
+    reply->to = checkInSender;
+    reply->channel = checkInChannel;
+    reply->want_ack = true;
+    if (needsHelp)
+        reply->priority = meshtastic_MeshPacket_Priority_ALERT;
+    const char *text = needsHelp ? "NEED HELP\x07" : "OK";
+    reply->decoded.payload.size = strlen(text);
+    memcpy(reply->decoded.payload.bytes, text, reply->decoded.payload.size);
+    const auto result = service->sendToMesh(reply, RX_SRC_LOCAL);
+    if (result == ERRNO_OK) {
+        const bool acknowledgedCheckIn = !needsHelp && checkInPending;
+        if (acknowledgedCheckIn)
+            checkInPending = false;
+        if (isNagging || acknowledgedCheckIn)
+            stopNow();
     }
 }
 #endif

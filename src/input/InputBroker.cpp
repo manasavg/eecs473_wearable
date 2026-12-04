@@ -4,6 +4,7 @@
 #include "graphics/Screen.h"
 #include "input/HapticFeedback.h"
 #include "modules/ExternalNotificationModule.h"
+#include <cstring>
 #ifdef MESHTASTIC_LOCKDOWN
 #include "security/LockdownDisplay.h"
 #endif
@@ -127,6 +128,19 @@ int InputBroker::handleInputEvent(const InputEvent *event)
 #endif
     powerFSM.trigger(EVENT_INPUT);
 
+#ifdef WEARABLE_CHECK_IN_REPLY_PIN
+    if (event && event->inputEvent == INPUT_BROKER_USER_PRESS && event->source && externalNotificationModule) {
+        if (strcmp(event->source, "CheckInReplyButton") == 0) {
+            externalNotificationModule->replyToCheckIn(false);
+            return 0;
+        }
+        if (strcmp(event->source, "WearableHelpButton") == 0) {
+            externalNotificationModule->replyToCheckIn(true);
+            return 0;
+        }
+    }
+#endif
+
     if (event && event->inputEvent != INPUT_BROKER_NONE && externalNotificationModule &&
         moduleConfig.external_notification.enabled && externalNotificationModule->nagging()) {
         externalNotificationModule->stopNow();
@@ -240,7 +254,11 @@ void InputBroker::Init()
 #endif
 
 #ifdef BUTTON_PIN_TOUCH
+#ifdef WEARABLE_HELP_PIN
+    TouchButtonThread = new ButtonThread("WearableHelpButton");
+#else
     TouchButtonThread = new ButtonThread("BackButton");
+#endif
     ButtonConfig touchConfig;
     touchConfig.pinNumber = BUTTON_PIN_TOUCH;
     touchConfig.activeLow = true;
@@ -253,8 +271,13 @@ void InputBroker::Init()
         BaseType_t higherWake = 0;
         concurrency::mainDelay.interruptFromISR(&higherWake);
     };
+#ifdef WEARABLE_HELP_PIN
+    touchConfig.singlePress = INPUT_BROKER_USER_PRESS;
+    touchConfig.suppressLeadUpSound = true;
+#else
     touchConfig.singlePress = TOUCH_SINGLEPRESS;
     touchConfig.longPress = TOUCH_LONGPRESS;
+#endif
 #if HAS_BACKLIGHT
     // Touch pad drives the backlight on devices that have one
     touchConfig.longPress = INPUT_BROKER_NONE;
@@ -290,6 +313,24 @@ void InputBroker::Init()
     };
 #endif
     TouchButtonThread->initButton(touchConfig);
+#endif
+
+#ifdef WEARABLE_CHECK_IN_REPLY_PIN
+    static auto *checkInButton = new ButtonThread("CheckInReplyButton");
+    ButtonConfig replyConfig(WEARABLE_CHECK_IN_REPLY_PIN);
+    replyConfig.activeLow = true;
+    replyConfig.activePullup = true;
+    replyConfig.pullupSense = pullup_sense;
+    replyConfig.singlePress = INPUT_BROKER_USER_PRESS;
+    replyConfig.suppressLeadUpSound = true;
+    replyConfig.intRoutine = []() {
+        checkInButton->userButton.tick();
+        checkInButton->setIntervalFromNow(0);
+        runASAP = true;
+        BaseType_t higherWake = 0;
+        concurrency::mainDelay.interruptFromISR(&higherWake);
+    };
+    checkInButton->initButton(replyConfig);
 #endif
 
 #if defined(CANCEL_BUTTON_PIN)
